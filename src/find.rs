@@ -48,6 +48,10 @@ pub fn around(text: &str, words: &str) -> String {
 impl State {
     /// Asks the engine once the user has stopped typing for a moment.
     fn search(&self, words: String, bot: Option<String>, limit: usize, done: impl FnOnce(&mut State, Vec<Hit>, &mut Tx) + Send + 'static) {
+        // The engine does the looking.
+        if self.macs.away.is_some() {
+            return;
+        }
         let (turn, mine) = (self.searches.clone(), self.searches.fetch_add(1, Ordering::SeqCst) + 1);
         let latest = turn.clone();
         self.ask(

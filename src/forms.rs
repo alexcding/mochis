@@ -199,7 +199,7 @@ pub fn group_name(names: &[String]) -> String {
 impl State {
     /// Opens the dialog for a new bot. The first bot has a screen of its own.
     pub fn new_bot(&mut self) {
-        if self.phase != crate::engine::Phase::Ready || self.bots.is_empty() && !self.signed_in() {
+        if self.phase != crate::engine::Phase::Ready || self.macs.away.is_some() || self.bots.is_empty() && !self.signed_in() {
             return;
         }
         self.sheet = Sheet::Bot(self.blank_bot());

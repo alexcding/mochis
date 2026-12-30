@@ -136,7 +136,7 @@ fn unseal(key: &str, about: &str, sealed: &str) -> Option<Vec<u8>> {
 }
 
 /// Whether an address is at home, on this Mac, or on the user's Tailscale network.
-fn is_near(from: IpAddr) -> bool {
+pub fn is_near(from: IpAddr) -> bool {
     match from {
         IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local() || is_tailscale(v4),
         IpAddr::V6(v6) => v6.is_loopback(),
@@ -643,7 +643,7 @@ impl State {
         let saved = server.saved();
         (self.phones.on, self.phones.phones) = (false, saved.phones);
         self.phones.server = Some(server);
-        if saved.on {
+        if saved.on && self.is_gateway() {
             self.listen_for_phones()
         }
     }
@@ -653,6 +653,18 @@ impl State {
         match server.listen(PORT) {
             Ok(_) => self.phones.on = true,
             Err(e) => self.notice = Some(format!("Your phone can't reach Mochis. {e:#}")),
+        }
+    }
+
+    /// Phones talk to the Mac that runs the bots, so this one rests while another does.
+    pub fn settle_phones(&mut self) {
+        let Some(server) = self.phones.server.clone() else { return };
+        let on = self.is_gateway() && server.saved().on;
+        if on && !self.phones.on {
+            self.listen_for_phones()
+        } else if !on && self.phones.on {
+            server.close(PORT);
+            (self.phones.on, self.phones.code) = (false, None)
         }
     }
 
@@ -692,8 +704,9 @@ impl State {
         self.phones.code = picture(&url).map(|picture| (url, picture))
     }
 
-    /// The code works only while it can be seen.
+    /// The codes for phones and for other Macs work only while they can be seen.
     pub fn hide_code(&mut self) {
+        self.hide_invitation();
         self.phones.code = None;
         if let Some(server) = &self.phones.server {
             server.end_code()
@@ -702,7 +715,7 @@ impl State {
 }
 
 /// This Mac's name at home. Unlike its address it stays the same.
-fn home() -> Option<String> {
+pub fn home() -> Option<String> {
     let answer = std::process::Command::new("/usr/sbin/scutil").args(["--get", "LocalHostName"]).output().ok()?;
     let name = String::from_utf8(answer.stdout).ok()?.trim().to_lowercase();
     (!name.is_empty()).then(|| format!("{name}.local"))

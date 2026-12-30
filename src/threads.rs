@@ -52,7 +52,7 @@ impl Thread {
 impl State {
     /// Reads the open bot's threads.
     pub fn load_threads(&self) {
-        let Some(Chat::Bot(bot)) = self.open.clone() else { return };
+        let Some(Chat::Bot(bot)) = self.open.clone().filter(|_| self.macs.away.is_none()) else { return };
         let id = bot.clone();
         self.ask(
             move |api| {

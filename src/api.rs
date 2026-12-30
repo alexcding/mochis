@@ -1,10 +1,12 @@
 //! The engine's loopback API: JSON over HTTP, and a WebSocket for events.
 use crate::types::{Event, parse_event};
+use crate::keep::{Kept, Missing};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::net::TcpStream;
+use std::sync::Arc;
 use std::time::Duration;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{ClientRequestBuilder, Message, WebSocket};
@@ -15,10 +17,13 @@ const PROTOCOL: u32 = 10;
 #[derive(Clone)]
 pub struct Api {
     base: String,
+    secret: String,
     token: String,
     version: String,
     capabilities: Vec<String>,
     agent: ureq::Agent,
+    /// Answers from a copy, while the Mac that runs the bots is away.
+    kept: Option<Arc<Kept>>,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +39,18 @@ struct Login {
     session_token: String,
 }
 
+/// The engine answered, and said no.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 impl Api {
     pub fn connect(url: &str, secret: &str) -> Result<Self> {
         let agent = ureq::Agent::new_with_config(
@@ -45,7 +62,7 @@ impl Api {
                 .build(),
         );
         let mut api =
-            Self { base: url.trim_end_matches('/').into(), token: String::new(), version: String::new(), capabilities: vec![], agent };
+            Self { base: url.trim_end_matches('/').into(), secret: secret.into(), token: String::new(), version: String::new(), capabilities: vec![], agent, kept: None };
         let host: Compatibility = api.get("/v1/compatibility")?;
         api.version = host.app_version;
         api.capabilities = host.capabilities;
@@ -54,6 +71,21 @@ impl Api {
         let login: Login = api.request("POST", "/v1/auth/login", Some(json!({"username": "owner", "password": secret})))?;
         api.token = login.session_token;
         Ok(api)
+    }
+
+    /// Reads what a copy has, and turns down everything else.
+    pub fn away(kept: Arc<Kept>) -> Self {
+        let agent = ureq::Agent::new_with_defaults();
+        Self { base: String::new(), secret: String::new(), token: String::new(), version: String::new(), capabilities: vec![], agent, kept: Some(kept) }
+    }
+
+    /// Where the engine is on this Mac, and what it asks for, for the user's other Macs.
+    pub fn place(&self) -> Result<&str> {
+        self.base.strip_prefix("http://").context("The engine has no address")
+    }
+
+    pub fn secret(&self) -> &str {
+        &self.secret
     }
 
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -97,6 +129,14 @@ impl Api {
     }
 
     fn answer(&self, method: &str, path: &str, mime: &str, body: Vec<u8>, patience: Option<Duration>) -> Result<Vec<u8>> {
+        if let Some(kept) = &self.kept {
+            let asked = serde_json::from_slice(&body).unwrap_or_default();
+            return match kept.read(path, &asked) {
+                Some(answer) if method == "GET" || path == "/v1/channels/read" => Ok(answer),
+                _ if method == "GET" => Err(Missing.into()),
+                _ => bail!("{} is away. This works again once it is back.", kept.name),
+            };
+        }
         let mut request = ureq::http::Request::builder().method(method).uri(format!("{}{path}", self.base));
         if !self.token.is_empty() {
             request = request.header("Authorization", format!("Bearer {}", self.token));
@@ -121,13 +161,21 @@ impl Api {
         let bytes = response.body_mut().with_config().limit(64 << 20).read_to_vec()?;
         if !status.is_success() {
             let why = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v["error"].as_str().map(str::to_owned));
-            bail!("{}", why.unwrap_or_else(|| format!("The engine refused this ({}).", status.as_u16())));
+            let why = why.unwrap_or_else(|| format!("The engine refused this ({}).", status.as_u16()));
+            // These say nothing about what was asked, only that it can't be taken now.
+            if [401, 429, 503].contains(&status.as_u16()) {
+                bail!("{why}")
+            }
+            return Err(Refused(why).into());
         }
         Ok(bytes)
     }
 
     /// Opens a WebSocket on one of the engine's paths.
     pub fn socket(&self, path: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>> {
+        if self.kept.is_some() {
+            return Err(Missing.into());
+        }
         let uri = format!("{}{path}", self.base.replacen("http", "ws", 1)).parse()?;
         let request = ClientRequestBuilder::new(uri)
             .with_sub_protocol("openbot-team-v1")

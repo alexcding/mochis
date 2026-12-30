@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Chat {
     Bot(String),
     Channel(String),
@@ -51,6 +51,7 @@ pub enum Pane {
     General,
     Permissions,
     Phone,
+    Macs,
     Backup,
     Shortcuts,
     About,
@@ -87,7 +88,7 @@ pub enum Offer {
 }
 
 /// A file in a bot's folder.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct File {
     pub name: String,
     pub path: PathBuf,
@@ -96,7 +97,7 @@ pub struct File {
 }
 
 /// The message the next one answers.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Reply {
     pub message: String,
     /// The bot that wrote it.
@@ -114,10 +115,10 @@ pub struct Typed {
 
 /// A message that hasn't gone out.
 #[derive(Default)]
-struct Draft {
-    text: String,
-    files: Vec<Attachment>,
-    reply: Option<Reply>,
+pub struct Draft {
+    pub text: String,
+    pub files: Vec<Attachment>,
+    pub reply: Option<Reply>,
 }
 
 /// The jump box: what was typed, the messages with those words, and which result is picked.
@@ -220,7 +221,7 @@ pub struct State {
     pub hung_up: HashSet<String>,
 
     pub composer: TextEdit,
-    drafts: HashMap<Chat, Draft>,
+    pub drafts: HashMap<Chat, Draft>,
     pub attachments: Vec<Attachment>,
     pub reply_to: Option<Reply>,
     /// Runs of messages between bots that are open, by their first message.
@@ -242,6 +243,7 @@ pub struct State {
     /// The user's phones, and the page for them.
     pub phones: crate::phone::Desk,
     pub backup: crate::backup::Desk,
+    pub macs: crate::macs::Desk,
     pub prefs_file: Option<PathBuf>,
     /// The section being renamed.
     pub section: Option<(usize, TextEdit)>,
@@ -374,6 +376,7 @@ impl State {
             prefs: Prefs::default(),
             phones: Default::default(),
             backup: Default::default(),
+            macs: Default::default(),
             prefs_file: None,
             section: None,
             user: String::new(),
@@ -490,12 +493,17 @@ impl State {
     }
 
     pub fn fail(&mut self, error: anyhow::Error) {
+        // What a copy lacks is simply not shown.
+        if error.is::<crate::keep::Missing>() {
+            return;
+        }
         self.notice = Some(format!("{error:#}"));
     }
 
     // Loading
 
     pub fn connected(&mut self, link: Link) {
+        self.lend(&link.api);
         self.link = Some(link);
         self.phase = Phase::Ready;
         // A new engine starts every session with the limits it saved.
@@ -503,7 +511,35 @@ impl State {
         self.answered.clear();
         self.busy_threads.clear();
         self.branching = false;
+        self.restart_outbox();
         self.refresh();
+        self.sweep_strays()
+    }
+
+    /// Forgets one Mac's bots and connects to another's. What belongs to this window stays.
+    pub fn start_over(&mut self) {
+        let old = std::mem::replace(self, Self::new());
+        old.macs.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(door) = &old.macs.door {
+            door.shut()
+        }
+        // It gets time to finish, which the window doesn't wait for.
+        let engine = old.engine;
+        std::thread::spawn(move || engine.stop());
+        (self.app, self.launch, self.log, self.faces) = (old.app, old.launch, old.log, old.faces);
+        (self.prefs, self.prefs_file, self.user) = (old.prefs, old.prefs_file, old.user);
+        (self.phones, self.backup, self.macs) = (old.phones, old.backup, old.macs);
+        (self.sidebar, self.narrow, self.names, self.inspector) = (old.sidebar, old.narrow, old.names, old.inspector);
+        (self.quick_key, self.permission, self.settings) = (old.quick_key, old.permission, old.settings);
+        let server = self.macs.server.as_ref().map(|s| s.saved()).unwrap_or_default();
+        (self.macs.on, self.macs.macs, self.macs.gateway) = (false, server.macs, server.gateway);
+        (self.macs.kept, self.macs.away, self.macs.outbox) = (None, None, Default::default());
+        (self.macs.door, self.macs.code, self.macs.fault, self.macs.invitation) = (None, None, None, TextEdit::new(""));
+        self.settle_phones();
+        self.sync_menu_bar();
+        if let Some(launch) = self.launch {
+            launch(self)
+        }
     }
 
     /// Reads everything again, after connecting or a gap in the events.
@@ -519,6 +555,7 @@ impl State {
         self.load_channels();
         self.load_unread();
         self.load_open();
+        self.send_waiting()
     }
 
     /// Reads which tools are signed in, their models, and how much of their plans is used.
@@ -560,7 +597,7 @@ impl State {
             return self.make_first();
         }
         self.first = false;
-        if !self.prefs.started {
+        if !self.prefs.started && self.is_gateway() {
             self.prefs.started = true;
             self.save_prefs()
         }
@@ -575,7 +612,7 @@ impl State {
     /// Makes the first bot by itself, once the engine has said there are none, who is signed in and
     /// what models there are.
     fn make_first(&mut self) {
-        if self.prefs.started || !self.listed || !self.bots.is_empty() || !self.signed_in() || self.choices().next().is_none() {
+        if !self.is_gateway() || self.prefs.started || !self.listed || !self.bots.is_empty() || !self.signed_in() || self.choices().next().is_none() {
             return;
         }
         (self.prefs.started, self.first) = (true, true);
@@ -689,7 +726,7 @@ impl State {
 
     fn mark_read(&mut self) {
         let Some(Chat::Bot(id)) = self.open.clone() else { return };
-        if self.page.bot_id != id || self.unread.get(&id).is_none_or(|n| *n == 0) {
+        if self.macs.away.is_some() || self.page.bot_id != id || self.unread.get(&id).is_none_or(|n| *n == 0) {
             return;
         }
         if let Some(last) = self.page.messages.last().map(|m| m.id.clone()) {
@@ -709,7 +746,7 @@ impl State {
         });
     }
 
-    fn load_channel(&self) {
+    pub fn load_channel(&self) {
         let Some(Chat::Channel(id)) = self.open.clone() else { return };
         self.ask(
             move |api| api.post::<ChannelPage>("/v1/channels/read", json!({"channelId": id})),
@@ -717,7 +754,7 @@ impl State {
                 Ok(page) if s.open == Some(Chat::Channel(page.channel.id.clone())) => {
                     let (id, through) = (page.channel.id.clone(), page.through_sequence);
                     s.channel = page;
-                    let unread = s.channels.iter_mut().find(|c| c.id == id && c.unread_count > 0);
+                    let unread = s.channels.iter_mut().find(|c| c.id == id && c.unread_count > 0).filter(|_| s.macs.away.is_none());
                     if let Some(channel) = unread {
                         channel.unread_count = 0;
                         s.command(&id, json!({"type": "read", "throughSequence": through}));
@@ -751,18 +788,52 @@ impl State {
         }
     }
 
-    /// Reads the names of the open bot's files.
+    /// Takes in what a comparison with the gateway's files did.
+    pub fn files_moved(&mut self, report: crate::shared::Report) {
+        let moved = report.moved;
+        self.macs.shared = report;
+        if moved && self.panel == Panel::Memory {
+            self.load_files()
+        }
+    }
+
+    /// Reads the names of the open bot's files. While the gateway is away, they come from the folder here.
     fn load_files(&mut self) {
         let Some(bot) = self.open_bot().filter(|b| !b.workspace_path.is_empty()) else { return };
         let (id, folder) = (bot.id.clone(), PathBuf::from(&bot.workspace_path));
+        let gateway = self.macs.gateway.clone();
+        let here = self.macs.shared.folders.get(&id).filter(|_| self.macs.away.is_some()).cloned();
+        let of = id.clone();
         self.ask(
-            move |_| Ok(files(&folder)),
+            move |_| match (gateway, here) {
+                (Some(_), Some(here)) => {
+                    let mut found = files(&here);
+                    // Each goes by its path on the gateway, as always.
+                    found.iter_mut().for_each(|f| f.path = folder.join(f.path.strip_prefix(&here).unwrap_or(&f.path)));
+                    Ok(found)
+                }
+                (Some(gateway), None) => gateway.files(&of),
+                (None, _) => Ok(files(&folder)),
+            },
             move |s, found, _| {
                 if let (Ok(found), true) = (found, s.open == Some(Chat::Bot(id))) {
                     s.files = found
                 }
             },
         );
+    }
+
+    /// Fetches a file of the open bot from the Mac it is on, and shows the copy.
+    pub fn fetch(&mut self, path: &std::path::Path, open: bool) {
+        let (Some(gateway), Some(bot)) = (self.macs.gateway.clone(), self.open_bot().map(|b| b.id.clone())) else { return };
+        let path = path.to_path_buf();
+        self.ask(
+            move |_| gateway.fetch(&bot, &path),
+            move |s, copy, tx| match copy {
+                Ok(copy) => crate::ui::show_file(s, tx, &copy, open),
+                Err(e) => s.fail(e),
+            },
+        )
     }
 
     // Events
@@ -774,6 +845,14 @@ impl State {
             event,
             Event::Bots(_) | Event::ConversationChanged(_) | Event::TurnEnded(_) | Event::ChannelsChanged(_) | Event::MemoriesChanged(_) | Event::RoutinesChanged(_) | Event::TasksChanged(_)
         );
+        if let Some(leaving) = &mut self.macs.leaving {
+            leaving.changed |= matches!(event, Event::ConversationChanged(_) | Event::TurnEnded(_) | Event::ChannelsChanged(_) | Event::MemoriesChanged(_) | Event::RoutinesChanged(_) | Event::TasksChanged(_))
+        }
+        if let Some(kept) = &self.macs.kept
+            && !matches!(event, Event::Delta(_) | Event::Progress(_) | Event::Browser(_) | Event::Voice(_) | Event::Usage(_))
+        {
+            kept.changed()
+        }
         match event {
             Event::Bots(bots) => self.set_bots(bots),
             Event::Status(status) => {
@@ -877,7 +956,8 @@ impl State {
         if self.answered.contains(&a.request_id.to_string()) {
             return false;
         }
-        if rules::allow(&self.prefs.rules, &a) {
+        // The Mac that runs the bots has the rules.
+        if self.is_gateway() && rules::allow(&self.prefs.rules, &a) {
             self.answered.insert(a.request_id.to_string());
             let id = a.request_id.clone();
             let body = json!({"requestId": id, "decision": "accept"});
@@ -1234,6 +1314,10 @@ impl State {
         self.hide_code();
         match pane {
             Pane::Phone => self.show_code(),
+            Pane::Macs => {
+                self.macs.fault = None;
+                self.show_invitation()
+            }
             Pane::Backup => self.open_backups(),
             Pane::General => {
                 self.look_for_tools();
@@ -1339,12 +1423,13 @@ impl State {
 
     /// Whether the engine isn't there to take anything. Tests have none, and look at what was sent.
     pub fn away_from_bots(&self) -> bool {
-        self.link.is_none() && !cfg!(test)
+        self.link.is_none() && !cfg!(test) || self.macs.away.is_some()
     }
 
     /// Whether the open chat can take a message now.
     pub fn ready(&self) -> bool {
         match &self.open {
+            _ if self.macs.away.is_some() || self.is_moving() => false,
             Some(Chat::Channel(_)) => !self.channel.channel.members.iter().any(|m| self.settling.contains(&m.agent_id)),
             Some(chat) => self.takes(chat),
             None => false,
@@ -1387,10 +1472,10 @@ impl State {
         if self.group.is_some() {
             return self.start_group(text);
         }
-        if text.is_empty() && self.attachments.is_empty() || !self.ready() {
+        if text.is_empty() && self.attachments.is_empty() || !self.can_send() {
             return;
         }
-        if self.away_from_bots() {
+        if self.away_from_bots() && self.macs.away.is_none() {
             return self.notice = Some("The bots are still starting. Try again in a moment.".into());
         }
         let Some(chat) = self.open.clone() else { return };
@@ -1416,6 +1501,13 @@ impl State {
                 COMMANDS.into()
             }
         };
+        if !self.is_gateway() {
+            if let Err(e) = self.enqueue(chat.clone(), &draft, path, body) {
+                self.put_back(chat, draft);
+                self.fail(e)
+            }
+            return;
+        }
         self.try_change("POST", path, body, move |s, answer| match answer {
             Ok(_) => s.load_channel(),
             Err(e) => {
@@ -1474,15 +1566,15 @@ impl State {
         if std::mem::replace(&mut self.pointing, true) {
             return;
         }
-        let chat = self.open.clone();
+        let (chat, kept) = (self.open.clone(), self.macs.kept.clone());
         self.ask(
-            |api| {
+            move |api| {
                 let file = std::env::temp_dir().join(format!("bots-{}.png", uuid::Uuid::new_v4()));
                 std::process::Command::new("/usr/sbin/screencapture").args(["-i", "-x"]).arg(&file).status()?;
                 // There is no file if the user pressed Escape.
                 let Ok(bytes) = std::fs::read(&file) else { return Ok(None) };
                 std::fs::remove_file(&file).ok();
-                api.upload::<Attachment>("Screen.png", "image/png", bytes).map(Some)
+                crate::outbox::hand_over(api, kept, "Screen.png", bytes).map(Some)
             },
             move |s, answer, tx| {
                 s.pointing = false;
@@ -1508,12 +1600,12 @@ impl State {
     pub fn send_quick(&mut self) {
         // The message box keeps what is in it, and a group being started or a dictation goes on.
         let text = self.quick.text.trim().to_owned();
-        if self.away_from_bots() {
+        if self.away_from_bots() && self.macs.away.is_none() {
             return;
         }
-        let Some(chat) = self.open.clone().filter(|_| self.ready() && !(text.is_empty() && self.attachments.is_empty())) else { return };
+        let Some(chat) = self.open.clone().filter(|_| self.can_send() && !(text.is_empty() && self.attachments.is_empty())) else { return };
         self.quick = TextEdit::new("");
-        (self.quick.focused, self.composer.focused, self.quick_sent) = (true, false, true);
+        (self.quick.focused, self.composer.focused, self.quick_sent) = (true, false, self.macs.away.is_none());
         let files = std::mem::take(&mut self.attachments);
         self.post(chat, Draft { text, files, reply: None })
     }
@@ -1531,7 +1623,7 @@ impl State {
     }
 
     /// As `unsend`, with the message's files and what it replied to.
-    fn put_back(&mut self, chat: Chat, sent: Draft) {
+    pub fn put_back(&mut self, chat: Chat, sent: Draft) {
         let join = |now: &str| match (&*sent.text, now.trim().is_empty()) {
             ("", _) => now.to_owned(),
             (text, true) => text.to_owned(),
@@ -1572,11 +1664,11 @@ impl State {
 
     pub fn attach(&mut self, files: Vec<PathBuf>) {
         for file in files {
-            let chat = self.open.clone();
+            let (chat, kept) = (self.open.clone(), self.macs.kept.clone());
             self.ask(
                 move |api| {
                     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    api.upload::<Attachment>(&name, mime(&name), std::fs::read(&file)?)
+                    crate::outbox::hand_over(api, kept, &name, std::fs::read(&file)?)
                 },
                 move |s, answer, _| match answer {
                     Ok(attachment) => s.attached(chat, attachment),
@@ -1605,9 +1697,9 @@ impl State {
         let bytes = picture.png().to_vec();
         #[cfg(test)]
         self.sent.push(("UPLOAD".into(), "Pasted picture.png".into(), json!(bytes.len())));
-        let chat = self.open.clone();
+        let (chat, kept) = (self.open.clone(), self.macs.kept.clone());
         self.ask(
-            move |api| api.upload::<Attachment>("Pasted picture.png", "image/png", bytes),
+            move |api| crate::outbox::hand_over(api, kept, "Pasted picture.png", bytes),
             move |s, answer, _| match answer {
                 Ok(attachment) => s.attached(chat, attachment),
                 Err(e) => s.fail(e),
@@ -1801,7 +1893,7 @@ impl State {
 pub const COMMANDS: &str = "/v1/channels/commands";
 
 /// The files in a bot's folder, newest first. Hidden ones, links, and folders that tools fill are left out.
-fn files(folder: &std::path::Path) -> Vec<File> {
+pub fn files(folder: &std::path::Path) -> Vec<File> {
     const LIMIT: usize = 500;
     let mut found = vec![];
     let mut folders = vec![(folder.to_path_buf(), 0)];
@@ -1809,7 +1901,7 @@ fn files(folder: &std::path::Path) -> Vec<File> {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(kind) = entry.file_type() else { continue };
-            if name.starts_with('.') || ["node_modules", "target", "__pycache__"].contains(&name.as_str()) {
+            if name.starts_with('.') || crate::shared::SKIPPED.contains(&name.as_str()) {
                 continue;
             }
             if kind.is_dir() && depth < 4 {
@@ -1834,7 +1926,7 @@ pub fn address(body: &mut Value, channel: &str) {
     body["channelId"] = json!(channel);
 }
 
-fn mime(name: &str) -> &'static str {
+pub fn mime(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or_default().to_lowercase().as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",

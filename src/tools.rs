@@ -237,6 +237,10 @@ impl State {
     /// Finds out which tools there are, and how much of their plans is used.
     pub fn look_for_tools(&mut self) {
         self.load_tools();
+        // The Mac that runs the bots looks for its own.
+        if !self.is_gateway() {
+            return;
+        }
         // Each look starts a tool that is away, so they aren't one after another.
         if self.looked.is_some_and(|at| at.elapsed() < Duration::from_secs(10)) {
             return;

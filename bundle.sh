@@ -37,6 +37,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSFileProviderDomainUsageDescription</key><string>Mochis saves its backups in iCloud Drive when you turn them on.</string>
   <key>NSAppleEventsUsageDescription</key><string>A bot wants to use another app on this Mac.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Mochis connects your Macs and your phone to the Mac that runs your bots.</string>
   <key>NSMicrophoneUsageDescription</key><string>Mochis listens while you dictate or are in a voice chat.</string>
   <key>NSHumanReadableCopyright</key><string>Bots run on OpenBot. Flat, plush, sticker and matrix avatars by Bloub.</string>
 </dict></plist>

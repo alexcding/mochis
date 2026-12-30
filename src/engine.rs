@@ -36,6 +36,8 @@ pub enum Phase {
     Starting,
     Ready,
     Failed(String),
+    /// The Mac that runs the bots can't be reached, and why.
+    Away(String),
 }
 
 #[derive(Clone)]
@@ -69,6 +71,24 @@ impl Paths {
     /// Whether backups are on, and the code that opens them.
     pub fn backup(&self) -> PathBuf {
         self.root.join("backup.json")
+    }
+    /// The user's other Macs, or the one whose bots this Mac uses, and their keys.
+    pub fn macs(&self) -> PathBuf {
+        self.root.join("macs.json")
+    }
+    /// What a Mac keeps of a gateway's. It has a place of its own, away from the engine and its database,
+    /// which belong to the bots that run on this Mac.
+    fn remote(&self) -> PathBuf {
+        if std::env::var_os("BOTS_DATA").is_some() { self.root.join("remote") } else { self.root.with_file_name("Mochis Remote") }
+    }
+    /// Copies of the chats on a gateway.
+    pub fn copies(&self) -> PathBuf {
+        self.remote().join("chats")
+    }
+    /// The bots' folders, if they work on another Mac, and what is known about their files.
+    pub fn shared(&self) -> crate::shared::Places {
+        let root = if std::env::var_os("BOTS_DATA").is_some() { self.root.clone() } else { std::env::home_dir().unwrap_or_default() };
+        crate::shared::Places { root: root.join("Mochis"), book: self.remote().join("files.json") }
     }
     /// This window's own choices.
     pub fn window(&self) -> PathBuf {

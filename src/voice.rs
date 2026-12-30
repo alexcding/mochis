@@ -133,6 +133,11 @@ impl State {
         self.providers.iter().any(|p| p.id == "codex" && p.state == "available")
     }
 
+    /// Whether dictation can go through a Codex on this Mac.
+    pub fn dictates_with_codex(&self) -> bool {
+        self.hears() && (self.is_gateway() || self.macs.codex)
+    }
+
     pub fn dictating(&self) -> bool {
         self.talk.as_ref().is_some_and(|t| t.bot.is_none())
     }
@@ -150,7 +155,7 @@ impl State {
     /// Takes down what the user says, with Codex, or with the Mac without it or if the user prefers that.
     pub fn dictate(&mut self) {
         self.composer.focused = true;
-        if !self.hears() || self.prefs.mac_dictates {
+        if !self.dictates_with_codex() || self.prefs.mac_dictates {
             return crate::mac::dictate();
         }
         self.start_talk(None)

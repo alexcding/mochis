@@ -310,36 +310,53 @@ impl Order {
     }
 }
 
-fn make(api: &Api, mut order: Order) -> Result<DateTime<Utc>> {
-    let (folder, me) = (order.place.join(&order.saved.mac), order.me());
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Export {
-        export_id: String,
-        size: u64,
-        sha256: String,
-        chunks: Vec<String>,
-    }
+/// Everything the engine knows about some bots, ready to be read in parts.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Export {
+    export_id: String,
+    pub size: u64,
+    pub sha256: String,
+    pub chunks: Vec<String>,
+}
+
+pub fn export(api: &Api, bots: &[String]) -> Result<Export> {
     let body = json!({
-        "agentIds": order.bots, "includeFiles": true, "includeSettings": true, "includeHistory": true,
+        "agentIds": bots, "includeFiles": true, "includeSettings": true, "includeHistory": true,
         "includeChannelMessages": true, "includeServerPreferences": true,
     });
-    let export: Export = api.slow_post("/v1/instance-transfer-large/export/begin", body, LONG)?;
-    (order.label.size, order.label.sha256) = (export.size, export.sha256);
+    api.slow_post("/v1/instance-transfer-large/export/begin", body, LONG)
+}
+
+impl Export {
+    pub fn chunk(&self, api: &Api, at: usize) -> Result<Vec<u8>> {
+        let bytes = api.bytes("/v1/instance-transfer-chunks/export/chunk", json!({"exportId": self.export_id, "index": at}))?;
+        ensure!(hex(&Sha256::digest(&bytes)) == self.chunks[at], "A part was damaged on the way.");
+        Ok(bytes)
+    }
+
+    /// Lets the engine forget it.
+    pub fn done(&self, api: &Api) {
+        api.send("POST", "/v1/instance-transfer-chunks/export/done", Some(json!({"exportId": self.export_id}))).ok();
+    }
+}
+
+fn make(api: &Api, mut order: Order) -> Result<DateTime<Utc>> {
+    let (folder, me) = (order.place.join(&order.saved.mac), order.me());
+    let export = export(api, &order.bots)?;
+    (order.label.size, order.label.sha256) = (export.size, export.sha256.clone());
     let sealed = || -> Result<()> {
         fs::remove_file(&order.draft).ok();
         let out = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&order.draft)?;
         let mut out = Sealer::new(BufWriter::new(out), &order.saved.code)?;
         out.part(&serde_json::to_vec(&order.label)?, export.chunks.is_empty())?;
-        for (at, digest) in export.chunks.iter().enumerate() {
-            let bytes = api.bytes("/v1/instance-transfer-chunks/export/chunk", json!({"exportId": export.export_id, "index": at}))?;
-            ensure!(hex(&Sha256::digest(&bytes)) == *digest, "The engine sent a damaged backup.");
-            out.part(&bytes, at + 1 == export.chunks.len())?
+        for at in 0..export.chunks.len() {
+            out.part(&export.chunk(api, at)?, at + 1 == export.chunks.len())?
         }
         out.out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         Ok(())
     }();
-    api.send("POST", "/v1/instance-transfer-chunks/export/done", Some(json!({"exportId": export.export_id}))).ok();
+    export.done(api);
     let now = Utc::now();
     let file = folder.join(format!("{}.bots", now.format(STAMP)));
     // iCloud never sees half a copy: it is moved there when it is whole.
@@ -361,16 +378,27 @@ fn make(api: &Api, mut order: Order) -> Result<DateTime<Utc>> {
 // Restoring one
 
 /// What came back: each bot's old and new id, and what the user should know.
+#[derive(Default)]
+pub struct Back {
+    pub bots: Vec<(String, String)>,
+    pub groups: Vec<Channel>,
+    pub notes: Vec<String>,
+}
+
 struct Restored {
     label: Label,
-    bots: Vec<(String, String)>,
-    groups: Vec<Channel>,
-    notes: Vec<String>,
+    back: Back,
 }
 
 fn restore(api: &Api, file: &Path, code: &str) -> Result<Restored> {
     let mut copy = Opener::new(BufReader::new(File::open(file).context("Couldn't open the backup")?), code)?;
     let label: Label = serde_json::from_slice(&copy.part()?.unwrap_or_default())?;
+    let back = take_in(api, label.size, &label.sha256, || copy.part())?;
+    Ok(Restored { label, back })
+}
+
+/// Gives the engine what another one wrote, part by part, and has it make those bots.
+pub fn take_in(api: &Api, size: u64, sha256: &str, mut next: impl FnMut() -> Result<Option<Vec<u8>>>) -> Result<Back> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Upload {
@@ -378,7 +406,7 @@ fn restore(api: &Api, file: &Path, code: &str) -> Result<Restored> {
         chunk_bytes: usize,
         received: Vec<usize>,
     }
-    let upload: Upload = api.post("/v1/instance-transfer-large/upload/begin", json!({"size": label.size, "sha256": label.sha256}))?;
+    let upload: Upload = api.post("/v1/instance-transfer-large/upload/begin", json!({"size": size, "sha256": sha256}))?;
     let (mut held, mut at) = (vec![], 0);
     let mut send = |part: &[u8]| -> Result<()> {
         if !upload.received.contains(&at) {
@@ -390,7 +418,7 @@ fn restore(api: &Api, file: &Path, code: &str) -> Result<Restored> {
     };
     let sent = || -> Result<()> {
         ensure!(upload.chunk_bytes > 0, "The engine can't take a backup.");
-        while let Some(bytes) = copy.part()? {
+        while let Some(bytes) = next()? {
             held.extend(bytes);
             while held.len() >= upload.chunk_bytes {
                 send(&held[..upload.chunk_bytes])?;
@@ -439,18 +467,24 @@ fn restore(api: &Api, file: &Path, code: &str) -> Result<Restored> {
     let missed = applied.skipped.iter().map(|s| format!("{} couldn't be restored.", s.name));
     let notes = missed.chain(preview.warnings).chain(applied.warnings).collect();
     let groups = api.get::<Vec<Channel>>("/v1/channels")?.into_iter().filter(|c| !known.contains(&c.id)).collect();
-    Ok(Restored { label, bots, groups, notes })
+    Ok(Back { bots, groups, notes })
 }
 
-/// Puts restored chats where they were in the sidebar, under their new ids.
-fn put_back(prefs: &mut Prefs, back: &Restored) {
+/// The old and new id of every bot and group that came. Groups are known by their names.
+pub fn ids(groups: &[(String, String)], back: &Back) -> Vec<(String, String)> {
     let mut free: Vec<&Channel> = back.groups.iter().collect();
     let mut ids = back.bots.clone();
-    for (old, name) in &back.label.groups {
+    for (old, name) in groups {
         if let Some(at) = free.iter().position(|c| c.name == *name) {
             ids.push((old.clone(), free.remove(at).id.clone()))
         }
     }
+    ids
+}
+
+/// Puts restored chats where they were in the sidebar, under their new ids.
+fn put_back(prefs: &mut Prefs, back: &Restored) {
+    let ids = ids(&back.label.groups, &back.back);
     let new = |list: &[String]| -> Vec<String> { list.iter().filter_map(|old| ids.iter().find(|(id, _)| id == old).map(|(_, new)| new.clone())).collect() };
     prefs.pinned.extend(new(&back.label.pinned));
     prefs.hidden.extend(new(&back.label.hidden));
@@ -489,7 +523,7 @@ impl State {
         // A clock that was set back must not stop the backups.
         let past = |at: Option<DateTime<Utc>>, minutes| at.is_none_or(|at| at > now || (now - at).num_minutes() >= minutes);
         let b = &self.backup;
-        b.saved.on && b.changed && b.busy.is_none() && self.link.is_some() && !self.bots.is_empty() && past(b.saved.last, EVERY) && past(b.tried, AGAIN)
+        self.is_gateway() && b.saved.on && b.changed && b.busy.is_none() && self.link.is_some() && !self.bots.is_empty() && past(b.saved.last, EVERY) && past(b.tried, AGAIN)
     }
 
     fn save_backup(&mut self) {
@@ -521,6 +555,10 @@ impl State {
 
     /// Turns the backups on or off. Turning them on makes this Mac the only one that makes them.
     pub fn flip_backup(&mut self) {
+        // Only the Mac that runs the bots writes to its iCloud Drive.
+        if !self.is_gateway() {
+            return;
+        }
         (self.backup.fault, self.backup.done) = (None, None);
         if self.backup.saved.on {
             self.backup.saved.on = false;
@@ -543,7 +581,7 @@ impl State {
     }
 
     pub fn back_up(&mut self) {
-        if self.backup.busy.is_some() || !self.backup.saved.on || self.bots.is_empty() || self.link.is_none() {
+        if !self.is_gateway() || self.backup.busy.is_some() || !self.backup.saved.on || self.bots.is_empty() || self.link.is_none() {
             return;
         }
         let b = &mut self.backup;
@@ -626,7 +664,7 @@ impl State {
 
     pub fn restore_backup(&mut self) {
         let Some(copy) = self.backup.copies.iter().find(|c| Some(&c.file) == self.backup.picked.as_ref()).cloned() else { return };
-        if self.backup.busy.is_some() || self.link.is_none() {
+        if !self.is_gateway() || self.backup.busy.is_some() || self.link.is_none() {
             return;
         }
         let typed = self.asks_code(&copy);
@@ -659,9 +697,9 @@ impl State {
         put_back(&mut self.prefs, &back);
         self.save_prefs();
         self.pick_backup(None);
-        let bots = back.bots.len();
+        let bots = back.back.bots.len();
         let first = format!("Restored {bots} {}.", if bots == 1 { "bot" } else { "bots" });
-        self.backup.done = Some([first].into_iter().chain(back.notes).collect::<Vec<_>>().join(" "));
+        self.backup.done = Some([first].into_iter().chain(back.back.notes).collect::<Vec<_>>().join(" "));
         self.backup.changed = true;
         self.refresh()
     }
@@ -802,6 +840,22 @@ mod tests {
     }
 
     #[test]
+    fn only_the_gateway_writes_to_icloud_drive() {
+        let cloud = folder("gateway");
+        let mut s = State::new();
+        (s.backup.place, s.backup.file) = (cloud.join("Bots Backup"), cloud.join("own.json"));
+        s.macs = crate::macs::sample_away();
+        s.flip_backup();
+        assert!(!s.backup.saved.on);
+        // Not even one that made backups before it went over to a gateway.
+        s.backup.saved.on = true;
+        s.back_up();
+        assert!(!s.is_backup_due(Utc::now()) && s.backup.busy.is_none());
+        assert_eq!(fs::read_dir(&cloud).unwrap().count(), 0);
+        fs::remove_dir_all(cloud).unwrap()
+    }
+
+    #[test]
     fn nothing_is_written_without_icloud_drive() {
         let mut s = State::new();
         s.backup.place = std::env::temp_dir().join("bots-no-such-folder/Bots Backup");
@@ -822,7 +876,7 @@ mod tests {
         };
         let bots = vec![("a".into(), "a2".into()), ("b".into(), "b2".into())];
         let mut prefs = Prefs { pinned: words(&["here"]), ..Default::default() };
-        put_back(&mut prefs, &Restored { label, bots, groups: vec![group("g2", "Team")], notes: vec![] });
+        put_back(&mut prefs, &Restored { label, back: Back { bots, groups: vec![group("g2", "Team")], notes: vec![] } });
         assert_eq!(prefs.pinned, ["here", "g2", "a2"]);
         assert_eq!(prefs.sections, [Section { name: "Work".into(), chats: words(&["b2"]), closed: true }]);
     }

@@ -1,7 +1,7 @@
 //! What the chat pane shows while there is no chat: the engine starting, signing in, or no bots.
 use super::{label, notice};
 use crate::engine::Phase;
-use crate::state::State;
+use crate::state::{Pane, State};
 use rune::{El, col, row};
 use rune_kit::{Button, ButtonVariant, Kit, Progress, Spinner};
 
@@ -38,7 +38,15 @@ pub fn view(s: &State, k: &Kit) -> El {
                 .children((!s.log.as_os_str().is_empty()).then(|| label(format!("Log: {}", s.log.display()), k.ty.small, k.c.text_faint).wrap().align(rune::Align::Center).selectable(true)))
                 .child(again.build(k).key("start"))
         }
+        Phase::Away(why) => {
+            let open = Button::new("Settings").variant(ButtonVariant::Ghost).on_press(|s: &mut State| s.open_settings(Pane::Macs));
+            let trying = row().gap(10.0).center_y().child(Spinner::new().build(k)).child(label("Trying again", k.ty.small, k.c.text_faint));
+            centered(k, &format!("Can't connect to {}", s.their_mac()), &format!("Your bots run there. {why}.")).child(trying).child(open.build(k).key("away-settings"))
+        }
         Phase::Ready if !s.signed_in() && s.checking_accounts() => busy(k, "Checking your accounts"),
+        Phase::Ready if !s.signed_in() && !s.is_gateway() => {
+            centered(k, &format!("No tools on {}", s.their_mac()), "Sign in to Claude or Codex there. Your bots run on that Mac, with its tools.")
+        }
         Phase::Ready if !s.signed_in() => {
             centered(k, "Sign in to Claude or Codex", "Run “claude” or “codex login” in Terminal, sign in, and come back. Other tools, such as Grok or Cursor, work too.")
                 .child(Button::new("Check Again").on_press(State::refresh).build(k).key("check-again"))

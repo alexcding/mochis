@@ -563,8 +563,14 @@ fn age(changed: i64) -> String {
     }
 }
 
-fn show_file(s: &mut State, tx: &mut rune::Tx, path: &std::path::Path, open: bool) {
+pub fn show_file(s: &mut State, tx: &mut rune::Tx, path: &std::path::Path, open: bool) {
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let here = s.shared(path);
+    let path = here.as_deref().unwrap_or(path);
+    // One that isn't kept the same here has to come first. What opens then is a copy.
+    if here.is_none() && !s.is_gateway() && !path.starts_with(std::env::temp_dir()) {
+        return s.fetch(path, open);
+    }
     let done = if open && OPENS.contains(&extension(&name).as_str()) { tx.open_path(path) } else { tx.reveal_path(path) };
     if let Err(e) = done {
         s.notice = Some(format!("Couldn't open {name}. {e}"))
@@ -596,14 +602,16 @@ fn library(s: &State, k: &Kit, bot: &Bot, layer: &mut Vec<El>) -> El {
     } else {
         card(k).padding(4.0).children(rows)
     };
-    let folder = bot.workspace_path.clone();
+    let folder = if s.is_gateway() { Some(bot.workspace_path.clone().into()) } else { s.macs.shared.folders.get(&bot.id).cloned() };
+    let shown = folder.is_some();
     let finder = move |s: &mut State, tx: &mut rune::Tx| {
-        if let Err(e) = tx.open_path(&folder) {
+        if let Some(Err(e)) = folder.as_ref().map(|folder: &std::path::PathBuf| tx.open_path(folder)) {
             s.notice = Some(format!("Couldn't open the folder. {e}"))
         }
     };
     let finder = row().key("show-files").px(6.0).radius(8.0).hover_fill(k.c.hover).role("button").label("Show in Finder").focusable(true).on_press(finder);
-    let head = heading(k, "Files").child(finder.child(label("Show in Finder", k.ty.small, k.c.text_faint)));
+    let finder = shown.then(|| finder.child(label("Show in Finder", k.ty.small, k.c.text_faint)));
+    let head = heading(k, "Files").children(finder);
     col().w_full().gap(4.0).child(row().w_full().pt(10.0).child(search)).child(head).child(body)
 }
 
@@ -621,7 +629,7 @@ fn file(s: &State, k: &Kit, f: &File, starred: bool, layer: &mut Vec<El>) -> El 
         .min_width(180.0)
         .on_toggle(move |s: &mut State| s.menu = if s.menu.is_none() { Some(toggled.clone()) } else { None })
         .on_close(|s: &mut State| s.menu = None)
-        .item(MenuItem::new("Show in Finder").lead(icon(&super::FOLDER)).on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
+        .item(MenuItem::new(if s.is_gateway() || s.shared(&f.path).is_some() { "Show in Finder" } else { "Copy to this Mac" }).lead(icon(&super::FOLDER)).on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
             s.menu = None;
             show_file(s, tx, &find, false)
         }))

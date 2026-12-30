@@ -80,8 +80,12 @@ fn card(s: &State, k: &Kit) -> El {
         .on_submit(|s: &mut State, _| s.send_quick())
         .build(&inside(k, k.ty.body))
         .key("quick-text");
-    let away = s.away_from_bots().then(|| row().px(6.0).child(label("The bots are starting. You can send this in a moment.", k.ty.small, k.c.text_muted)));
-    let ready = away.is_none() && s.ready() && !(s.quick.text.trim().is_empty() && s.attachments.is_empty());
+    let away = s.away_from_bots().then(|| row().px(6.0).child(label(if s.macs.away.is_some() { match s.open.as_ref().map_or(0, |chat| s.macs.outbox.of(chat).count()) {
+        0 => format!("{} is away. This is sent once it is back.", s.their_mac()),
+        1 => format!("1 message is sent once {} is back.", s.their_mac()),
+        n => format!("{n} messages are sent once {} is back.", s.their_mac()),
+    } } else { "The bots are starting. You can send this in a moment.".into() }, k.ty.small, k.c.text_muted)));
+    let ready = (away.is_none() || s.macs.away.is_some()) && s.can_send() && !(s.quick.text.trim().is_empty() && s.attachments.is_empty());
     let send = row().size(28.0, 28.0).center().radius(14.0).fill(if ready { k.c.text_base } else { k.c.layer_03 }).role("button").label("Send").key("quick-send");
     let send = send.disabled(!ready).child(rune::icon(&SEND, 16.0).color(if ready { k.c.bg_base } else { k.c.text_faint }));
     let send = if ready { send.on_press(State::send_quick) } else { send };

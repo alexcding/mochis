@@ -93,14 +93,19 @@ pub fn bot(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let running = s.turns.contains_key(&bot.id);
     if s.page.messages.is_empty() && s.page.bot_id.is_empty() && s.link.is_some() {
         lines = Lines::default()
-    } else if !shown.iter().any(|m| m.author == "user") && !running && !s.waits(&bot.id) {
+    } else if !shown.iter().any(|m| m.author == "user") && !running && !s.waits(&bot.id) && s.open.as_ref().is_none_or(|c| s.macs.outbox.of(c).next().is_none()) {
         lines.all.push(starters(s, k, bot))
     }
     if running && !s.waits(&bot.id) {
         lines.all.push(working(s, k, &bot.id, None))
     }
     lines.all.extend(waiting(s, k, &bot.id));
-    let hint = if s.prompts.iter().any(|p| p.bot_id == bot.id) {
+    unsent(s, k, &mut lines);
+    let hint = if s.is_moving() {
+        "The bots are moving between your Macs".into()
+    } else if s.macs.away.is_some() {
+        later(s, &bot.name)
+    } else if s.prompts.iter().any(|p| p.bot_id == bot.id) {
         "Type your answer, or talk about something else".into()
     } else if s.ready() {
         format!("Message {}", bot.name)
@@ -160,8 +165,17 @@ pub fn channel(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     for member in &page.channel.members {
         lines.all.extend(waiting(s, k, &member.agent_id))
     }
-    let hint = if s.ready() { &format!("Message {}", page.channel.name) } else { "Getting your bots ready" };
-    frame(s, k, lines.all, composer(s, k, hint))
+    unsent(s, k, &mut lines);
+    let hint = if s.is_moving() {
+        "The bots are moving between your Macs".into()
+    } else if s.macs.away.is_some() {
+        later(s, &page.channel.name)
+    } else if s.ready() {
+        format!("Message {}", page.channel.name)
+    } else {
+        "Getting your bots ready".into()
+    };
+    frame(s, k, lines.all, composer(s, k, &hint))
 }
 
 fn column() -> El {
@@ -286,7 +300,8 @@ fn frame(s: &State, k: &Kit, lines: Vec<El>, composer: El) -> El {
         .w_full()
         .h_full()
         .on_drop_files(|s: &mut State, files, _| s.attach(files.to_vec()))
-        .children(notice(s, k).map(|n| n.mt(BAR)))
+        .children(super::away(s, k).map(|n| n.mt(BAR)))
+        .children(notice(s, k).map(|n| if s.macs.away.is_some() { n } else { n.mt(BAR) }))
         .child(list.child(column().pt(if s.notice.is_some() { 8.0 } else if matches!(s.open, Some(Chat::Channel(_))) { BAR + 20.0 } else { BAR + 8.0 }).pb(52.0).gap(4.0).children(lines)))
         .child(row().w_full().justify_center().child(col().w_full().max_w(COLUMN).px(16.0).pb(16.0).children(latest).child(composer)))
         .child(header(s, k))
@@ -464,6 +479,41 @@ fn message(s: &State, k: &Kit, m: &Message, author: Option<&Author>, more: bool,
         }
         None => out.key(key),
     })
+}
+
+fn later(s: &State, name: &str) -> String {
+    format!("Message {name} for when {} is back", s.their_mac())
+}
+
+/// The messages that are still on this Mac, and what the user can do about them.
+fn unsent(s: &State, k: &Kit, lines: &mut Lines) {
+    let Some(chat) = &s.open else { return };
+    let (fill, ink) = own_colors(s, k);
+    for one in s.macs.outbox.of(chat) {
+        lines.starts(Side::User, &one.at.to_rfc3339(), k);
+        let words = theme::mine(k, fill).corners([ROUND; 4]).opacity(0.6).child(said(s, k, &one.text, ink));
+        let words = (!one.text.is_empty()).then(|| theme::room().justify_end().child(words));
+        let files = (!one.files.is_empty()).then(|| row().flex_wrap().justify_end().gap(6.0).opacity(0.6).children(one.files.iter().map(|(_, name)| chip(k, name))));
+        let button = |title: &str, act: fn(&mut State, &str)| {
+            let id = one.id.clone();
+            Button::new(title).variant(ButtonVariant::GhostMuted).control_size(rune_kit::ControlSize::Small).on_press(move |s: &mut State| act(s, &id)).build(k)
+        };
+        let mut foot = row().gap(4.0).center_y();
+        if s.macs.outbox.is_sending(&one.id) {
+            foot = foot.child(label("Sending", k.ty.small, k.c.text_muted))
+        } else {
+            let (why, color) = match &one.fault {
+                Some(why) => (format!("Not sent. {why}."), k.c.danger.fg),
+                None => (format!("Waiting for {}", s.their_mac()), k.c.text_muted),
+            };
+            foot = foot
+                .child(label(why, k.ty.small, color).wrap().min_w(0.0))
+                .children(one.fault.is_some().then(|| button("Send Again", State::send_again).key("again")))
+                .child(button("Edit", State::edit_unsent).key("edit"))
+                .child(button("Remove", |s, id| _ = s.remove_unsent(id)).key("remove"))
+        }
+        lines.all.push(col().key(format!("unsent-{}", one.id)).w_full().items_end().gap(4.0).children(files).children(words).child(foot))
+    }
 }
 
 /// Marks the bubble that a search is on.
@@ -666,7 +716,7 @@ fn waiting(s: &State, k: &Kit, bot: &str) -> Vec<El> {
             _ => format!("{name} asks for permission"),
         };
         let (yes, no, same) = (a.request_id.clone(), a.request_id.clone(), a.request_id.clone());
-        let always = crate::rules::same_again(a).map(|rule| {
+        let always = crate::rules::same_again(a).filter(|_| s.is_gateway()).map(|rule| {
             let what = if rule.kind == crate::rules::Kind::Folder { format!("{name} may change {} from now on", rule.words) } else { format!("{name} may run this same command here from now on") };
             Button::new("Always Allow").on_press(move |s: &mut State| s.always(same.clone())).build(k).key("always").help(what)
         });
@@ -915,14 +965,14 @@ pub fn composer(s: &State, k: &Kit, hint: &str) -> El {
     let empty = s.composer.text.trim().is_empty() && s.attachments.is_empty();
     let ready = match &s.group {
         Some(form) => form.members.len() > 1,
-        None => s.ready() && !empty,
+        None => s.can_send() && !empty,
     };
     let dot = |icon, title: &str, on: bool| composer_dot(s, k, icon, title, on);
     let dictating = s.dictating();
     // With nothing to send, the button calls the bot instead.
-    let calls = empty && s.group.is_none() && s.open_bot().is_some() && s.talk.is_none() && s.hears();
+    let calls = empty && s.group.is_none() && s.open_bot().is_some() && s.talk.is_none() && s.hears() && !s.away_from_bots();
     // In a group there is nobody to call, so it listens.
-    let speaks = empty && !running && !calls && s.group.is_none() && s.talk.is_none() && s.hears();
+    let speaks = empty && !running && !calls && s.group.is_none() && s.talk.is_none() && s.hears() && !s.away_from_bots();
     let send = if dictating {
         dot(&super::CHECK, "Done", true).focusable(true).on_press(|s: &mut State| s.finish_dictation(false)).key("dictated")
     } else if running && empty {

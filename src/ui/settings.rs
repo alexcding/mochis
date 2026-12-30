@@ -2,7 +2,7 @@
 //! dictation, and whether the Mac allows notifications.
 use super::sheets::{pick, pick_tx};
 use super::theme::hairline;
-use super::{CLOUD, GEAR, INFO, KEYS, PHONE, SHIELD, card, label, open_link, time, wash};
+use super::{CLOUD, GEAR, INFO, KEYS, MACS, PHONE, SHIELD, card, label, open_link, time, wash};
 use crate::avatar::BLOUB;
 use crate::engine::VERSION;
 use crate::prefs::Theme;
@@ -13,10 +13,11 @@ use crate::types::Provider;
 use rune::{El, ScrollSpec, TextStyle, col, el, row};
 use rune_kit::{BySize, Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Progress, SegmentedControl, SelectOption, Switch, SwitchMetrics, TextInput, glyphs};
 
-const PANES: [(Pane, &str, &rune::Icon); 6] = [
+const PANES: [(Pane, &str, &rune::Icon); 7] = [
     (Pane::General, "General", &GEAR),
     (Pane::Permissions, "Permissions", &SHIELD),
     (Pane::Phone, "Phone", &PHONE),
+    (Pane::Macs, "Macs", &MACS),
     (Pane::Backup, "Backup", &CLOUD),
     (Pane::Shortcuts, "Shortcuts", &KEYS),
     (Pane::About, "About", &INFO),
@@ -40,9 +41,14 @@ pub const SHORTCUTS: [(&str, &str); 15] = [
     ("These shortcuts", "⌘/"),
 ];
 
+/// Whether a page is about the Mac that runs the bots. The others leave these to it.
+fn is_gateways(pane: Pane) -> bool {
+    matches!(pane, Pane::Permissions | Pane::Phone | Pane::Backup)
+}
+
 pub fn view(s: &State, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
     let Some(open) = s.settings else { return };
-    let tabs = PANES.map(|(pane, title, icon)| {
+    let tabs = PANES.into_iter().filter(|(pane, ..)| s.is_gateway() || !is_gateways(*pane)).map(|(pane, title, icon)| {
         let row = row().key(format!("pane-{title}")).w_full().h(36.0).px(10.0).gap(10.0).center_y().radius(10.0).hover_fill(k.c.hover);
         let row = if pane == open { row.fill(wash(k)) } else { row };
         row.role("tab")
@@ -59,6 +65,7 @@ pub fn view(s: &State, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
         Pane::General => general(s, k, &mut popups),
         Pane::Permissions => rules(s, k, &mut popups),
         Pane::Phone => phone(s, k),
+        Pane::Macs => macs(s, k),
         Pane::Backup => backup(s, k),
         Pane::Shortcuts => shortcuts(k),
         Pane::About => about(s, k),
@@ -190,8 +197,11 @@ fn general(s: &State, k: &Kit, popups: &mut Vec<El>) -> El {
         amiss.push(setting(k, "Another app has ⌥Space", "Point and Chat still opens from the menu bar", row()))
     }
     let amiss = (!amiss.is_empty()).then(|| group(k, "Needs a look", amiss));
-    let note = "Bots use the command-line tools you're signed in to on this Mac. Grok, OpenCode, Cursor, Copilot, Kimi and a few others show up by themselves once they are installed. Each bot's own settings have its model and how much it thinks.";
-    let dictation = s.hears().then(|| {
+    let there = format!("Your bots run on {}, with the command-line tools that are signed in there.", s.their_mac());
+    let here = "Bots use the command-line tools you're signed in to on this Mac. Grok, OpenCode, Cursor, Copilot, Kimi and a few others show up by themselves once they are installed. Each bot's own settings have its model and how much it thinks.";
+    let note = if s.is_gateway() { here } else { &there };
+    let more = if s.is_gateway() { more(s, k) } else { vec![] };
+    let dictation = s.dictates_with_codex().then(|| {
         let flip = |s: &mut State| {
             s.prefs.mac_dictates = !s.prefs.mac_dictates;
             s.save_prefs()
@@ -203,7 +213,7 @@ fn general(s: &State, k: &Kit, popups: &mut Vec<El>) -> El {
         .children(amiss)
         .child(group(k, "Appearance", [setting(k, "Theme", "", theme)]))
         .children(dictation)
-        .child(col().w_full().gap(12.0).child(group(k, "Tools on this Mac", tools(s, k).chain(more(s, k)))).child(col().w_full().px(14.0).child(label(note, k.ty.small, k.c.text_faint).wrap())))
+        .child(col().w_full().gap(12.0).child(group(k, &format!("Tools on {}", s.their_mac()), tools(s, k).chain(more))).child(col().w_full().px(14.0).child(label(note, k.ty.small, k.c.text_faint).wrap())))
         .children(limits(s, k))
 }
 
@@ -271,6 +281,86 @@ fn phone(s: &State, k: &Kit) -> El {
         )
         .wrap()),
     )
+}
+
+/// The page for the user's other Macs: who may use these bots, or whose this Mac uses.
+fn macs(s: &State, k: &Kit) -> El {
+    let small = |words: &str| label(words, k.ty.small, k.c.text_muted).wrap();
+    let note = |words: &str| col().w_full().px(14.0).child(small(words));
+    let fault = s.macs.fault.as_ref().map(|words| label(words, k.ty.small, k.c.danger.fg).wrap().key("macs-fault"));
+    if !s.is_gateway() {
+        let there = s.their_mac();
+        let (title, about) = match s.phase {
+            crate::engine::Phase::Ready if s.macs.away.is_none() => (format!("Connected to {there}"), "Your bots run there, and use the browser, files and tools of that Mac"),
+            _ => (format!("Looking for {there}"), "Your bots run there. It has to be awake, with Mochis open."),
+        };
+        let leave = Button::new("Disconnect").disabled(s.is_moving()).on_press(|s: &mut State| s.set_gateway(None)).build(k).key("leave-gateway");
+        let files = s.macs.shared.fault.clone().unwrap_or_else(|| format!("The folder of every bot, kept the same here and on {there}. What you change here changes there. Files over 100 MB stay there."));
+        let root = s.macs.places.root.clone();
+        let show = move |s: &mut State, tx: &mut rune::Tx| {
+            if let Err(e) = tx.open_path(&root) {
+                s.notice = Some(format!("Couldn't open the folder. {e}"))
+            }
+        };
+        let show = Button::new("Show").disabled(s.macs.shared.folders.is_empty()).on_press(show).build(k).key("show-shared");
+        let switch = if let Some(moving) = &s.macs.moving {
+            let bar = moving.step.part.map(|part| rune_kit::Progress::new(Some(part)).build(k));
+            let words = row().w_full().gap(12.0).center_y().child(col().grow(1.0).min_w(0.0).gap(2.0).child(label("Making this Mac the gateway", k.ty.ui, k.c.text_base)).child(small(&moving.step.words)));
+            let stop = Button::new("Cancel").on_press(State::stop_moving).build(k).key("stop-moving");
+            card(k).child(col().w_full().padding(14.0).gap(10.0).child(words.child(stop)).children(bar)).key("macs-moving")
+        } else {
+            let about = format!("Every bot, chat and file on {there} is copied here first. Then this Mac runs the bots, and {there} uses them.");
+            group(k, "", [setting(k, "Make this Mac the gateway", &about, Button::new("Switch").on_press(State::take_over).build(k).key("take-over"))]).key("macs-switch")
+        };
+        return page()
+            .child(group(k, "", [setting(k, &title, about, leave)]).key("macs-gateway"))
+            .child(group(k, "", [setting(k, "Files", &files, show)]).key("macs-files"))
+            .child(switch)
+            .children(fault)
+            .child(note(&format!("{there} is the gateway. Its permissions, rules, phones, backups and tools are set there. This Mac keeps a copy of the latest messages in every chat, to read while {there} is away. If you disconnect, the copy is deleted, the files here go to the Trash, and this Mac runs bots of its own again.")).key("macs-note"));
+    }
+    let on = switch(k, "macs-on", "Make this Mac the gateway", s.macs.on, State::flip_macs);
+    let about = "It then runs every bot, with its own browser, files and tools. Your other Macs connect to it and show the same chats.";
+    let mut all = page().child(group(k, "", [setting(k, "Make this Mac the gateway", about, on)]).key("macs-main"));
+    if let Some(code) = s.macs.code.as_ref().filter(|_| s.macs.on) {
+        let copied = code.clone();
+        let copy = Button::new("Copy").on_press(move |_: &mut State, tx: &mut rune::Tx| tx.copy(copied.clone())).build(k).key("copy-mac-code");
+        let words = label(code, k.ty.mono, k.c.text_base).wrap().selectable(true).key("mac-code");
+        let add = col()
+            .w_full()
+            .padding(14.0)
+            .gap(10.0)
+            .child(label("Add a Mac", k.ty.ui, k.c.text_base))
+            .child(small("On your other Mac, open Settings, Macs, and paste this code. It works once, and only while you can see it here. Whoever has it can use your bots."))
+            .child(row().w_full().gap(12.0).center_y().child(col().grow(1.0).min_w(0.0).child(words)).child(copy));
+        all = all.child(card(k).child(add).key("macs-add"))
+    }
+    let added = s.macs.macs.iter().map(|m| {
+        let id = m.id.clone();
+        let when = time::read(&m.added).map_or(String::new(), |at| format!("Added {}", at.format("%-d %b %Y")));
+        setting(k, &m.name, &when, Button::new("Remove").on_press(move |s: &mut State| s.remove_mac(&id)).build(k).key(format!("remove-mac-{}", m.id)))
+    });
+    if !s.macs.macs.is_empty() {
+        all = all.child(group(k, "Your other Macs", added).key("macs-list"))
+    }
+    if !s.macs.on {
+        let ready = !s.macs.busy && !s.macs.invitation.text.trim().is_empty();
+        let paste = TextInput::new(&s.macs.invitation)
+            .label("Code from the gateway")
+            .placeholder("Code from the gateway")
+            .width(None)
+            .on_edit(|s: &mut State| &mut s.macs.invitation)
+            .on_submit(|s: &mut State, _| s.join_gateway())
+            .build(k)
+            .key("gateway-code");
+        let join = Button::new(if s.macs.busy { "Connecting" } else { "Connect" }).variant(ButtonVariant::Submit).disabled(!ready).on_press(State::join_gateway).build(k).key("join-gateway");
+        let words = "If another Mac is your gateway, paste its code here. This Mac then shows the bots of the gateway and runs none itself. Its own bots are kept, and come back when you disconnect.";
+        let form = col().w_full().padding(14.0).gap(10.0).child(small(words)).child(row().w_full().gap(10.0).center_y().child(col().grow(1.0).min_w(0.0).child(paste)).child(join)).children(fault);
+        all = all.child(col().w_full().gap(8.0).child(note("Connect to a gateway")).child(card(k).child(form)).key("macs-join"))
+    } else {
+        all = all.children(fault)
+    }
+    all.child(note("There is no account, and nothing goes through a server of ours. Your Macs talk to each other directly, on the same network or over Tailscale, and everything is encrypted with a key that only they have. The gateway has to be awake, with Mochis open.").key("macs-note"))
 }
 
 /// The copies in iCloud Drive: whether this Mac makes them, and which there are to restore.
@@ -626,6 +716,7 @@ fn about(s: &State, k: &Kit) -> El {
             s.notice = Some(format!("Couldn't open the folder. {e}"))
         }
     });
+    let data = s.is_gateway().then(|| setting(k, "Your data", "Chats, memory and files, kept on this Mac", show.build(k).key("show-data")));
     group(k, "", [
         setting(k, "Mochis", &format!("Version {}, for personal use", env!("CARGO_PKG_VERSION")), row()),
         link("OpenBot", &format!("The engine that runs your bots, version {VERSION}"), "https://github.com/openbot-hub/openbot"),
@@ -633,6 +724,5 @@ fn about(s: &State, k: &Kit) -> El {
         link("Inter", "The font, by Rasmus Andersson and others", "https://github.com/rsms/inter"),
         link("Rune", "The interface toolkit", "https://github.com/anomalyco/rune"),
         link("Loro", "Keeps chats in step with your phone, by Zixuan Chen and others", "https://github.com/loro-dev/loro"),
-        setting(k, "Your data", "Chats, memory and files, kept on this Mac", show.build(k).key("show-data")),
-    ])
+    ].into_iter().chain(data))
 }

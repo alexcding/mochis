@@ -9,13 +9,18 @@ mod codex;
 mod engine;
 mod find;
 mod forms;
+mod keep;
 mod mac;
+mod macs;
 mod motion;
+mod moving;
+mod outbox;
 mod phone;
 mod prefs;
 #[cfg(any(test, feature = "previews"))]
 mod preview;
 mod rules;
+mod shared;
 mod state;
 mod sync;
 mod threads;
@@ -25,6 +30,8 @@ mod ui;
 mod voice;
 
 use engine::Phase;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use rune::{App, AppSpec, MenuItem, SharedWindowSpec, Shortcut, Tx, WindowOptions};
 use state::{Link, Pane, Panel, State};
 
@@ -190,6 +197,9 @@ fn app() -> App<State> {
                 let file = paths.window();
                 s.prefs = prefs::Prefs::read(&file);
                 s.prefs_file = Some(file);
+                (s.macs.copies, s.macs.places) = (paths.copies(), paths.shared());
+                s.start_macs(paths.macs());
+                s.macs.paths = Some(paths.clone());
                 s.start_phones(paths.phones());
                 s.start_backup(paths.backup());
                 s.user = user();
@@ -215,13 +225,31 @@ fn user() -> String {
 /// Starts the engine in the background, downloading it first if it isn't here.
 fn launch(s: &mut State) {
     let Some(app) = s.app.clone() else { return };
-    let (engine, paths) = (s.engine.clone(), engine::Paths::new());
+    let (engine, paths) = (s.engine.clone(), s.macs.paths.clone().unwrap_or_else(engine::Paths::new));
     s.phase = Phase::Starting;
+    let turn = s.macs.turn.clone();
+    let mine = turn.fetch_add(1, Ordering::SeqCst) + 1;
+    // The user may have gone over to another Mac's bots, or tried again.
+    let on = move || turn.load(Ordering::SeqCst) == mine;
+    if let Some(gateway) = s.macs.gateway.clone() {
+        let kept = Arc::new(keep::Kept::new(&paths.copies(), &gateway.id, &gateway.name));
+        s.macs.outbox = outbox::Outbox::read(kept.unsent());
+        s.sweep_files(&kept);
+        s.macs.shared = shared::Report { folders: s.macs.places.folders(), ..Default::default() };
+        (s.macs.kept, s.macs.away) = (Some(kept.clone()), None);
+        let places = paths.shared();
+        std::thread::spawn(move || stay(&app, &gateway, &kept, &places, &on));
+        return;
+    }
     std::thread::spawn(move || {
         let report = {
-            let app = app.clone();
+            let (app, on) = (app.clone(), on.clone());
             move |phase| {
+                let on = on.clone();
                 app.update(move |s: &mut State, tx| {
+                    if !on() {
+                        return;
+                    }
                     if phase != Phase::Ready {
                         s.link = None
                     }
@@ -235,19 +263,100 @@ fn launch(s: &mut State) {
         {
             return report(Phase::Failed(format!("{e:#}")));
         }
-        engine.supervise(&paths, &report, move |api, on| {
-            let link = Link::new(api.clone(), app.clone());
-            app.update(move |s, tx| {
-                s.connected(link);
-                tx.instant()
-            });
-            follow(&app, &api, on)
+        engine.supervise(&paths, &report, move |api, runs| {
+            if on() {
+                let link = Link::new(api.clone(), app.clone());
+                app.update(move |s, tx| {
+                    s.connected(link);
+                    tx.instant()
+                });
+                follow(&app, &api, &|| on() && runs())
+            }
         });
     });
 }
 
+/// Shows the bots of another Mac for as long as this one uses them. It is asked again and again while
+/// it is away.
+fn stay(app: &rune::AppHandle<State>, gateway: &macs::Gateway, kept: &Arc<keep::Kept>, places: &shared::Places, on: &(impl Fn() -> bool + Clone + Send + 'static)) {
+    // A Mac that is asleep takes long to give up on. The chats don't wait for that.
+    let (window, still) = (app.clone(), on.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        window.update(move |s, tx| {
+            if still() && s.link.is_none() && s.phase == Phase::Starting {
+                s.show_copy();
+                tx.instant()
+            }
+        })
+    });
+    // How often in a row it said that it doesn't know this Mac. Quitting can look the same, once.
+    let mut unknown = 0;
+    let codex = engine::find("codex", &engine::search_path()).is_some();
+    while on() {
+        match gateway.connect() {
+            Ok((door, api)) => {
+                unknown = 0;
+                let (link, door, still) = (Link::new(api.clone(), app.clone()), Arc::new(door), on.clone());
+                let held = door.clone();
+                app.update(move |s, tx| {
+                    if still() {
+                        (s.macs.door, s.macs.codex, s.macs.away) = (Some(held), codex, None);
+                        s.connected(link);
+                        tx.instant()
+                    }
+                });
+                let answers = Arc::new(AtomicBool::new(true));
+                let (still, there) = (on.clone(), answers.clone());
+                kept.clone().follow(api.clone(), move || still() && there.load(Ordering::SeqCst));
+                let (still, there, window) = (on.clone(), answers.clone(), app.clone());
+                let mine = on.clone();
+                let tell = move |report| {
+                    let mine = mine.clone();
+                    window.update(move |s: &mut State, tx: &mut rune::Tx| {
+                        if mine() {
+                            s.files_moved(report);
+                            tx.instant()
+                        }
+                    })
+                };
+                shared::follow(gateway.clone(), places.clone(), macs::name(), move || still() && there.load(Ordering::SeqCst), tell);
+                follow_until(app, &api, &|| on() && answers.load(Ordering::SeqCst), |well| {
+                    // What was said while the events were away isn't in the copy.
+                    kept.changed();
+                    answers.store(well, Ordering::SeqCst)
+                });
+                door.shut()
+            }
+            Err(e) => {
+                unknown = if e.is::<macs::Unknown>() { unknown + 1 } else { 0 };
+                let (still, removed) = (on.clone(), unknown >= 3);
+                app.update(move |s, tx| {
+                    if still() {
+                        if removed {
+                            s.forget_gateway()
+                        } else {
+                            s.show_copy()
+                        }
+                        if s.macs.away.is_none() {
+                            (s.link, s.phase) = (None, Phase::Away(e.to_string()))
+                        }
+                        tx.instant()
+                    }
+                });
+                std::thread::sleep(std::time::Duration::from_secs(3))
+            }
+        }
+    }
+}
+
 /// Applies the engine's events until this run of it is over. A connection that drops is made again.
 fn follow(app: &rune::AppHandle<State>, api: &api::Api, on: &dyn Fn() -> bool) {
+    follow_until(app, api, on, |_| {})
+}
+
+/// The same, and says after each connection that dropped whether the engine still answers.
+fn follow_until(app: &rune::AppHandle<State>, api: &api::Api, on: &dyn Fn() -> bool, answers: impl Fn(bool)) {
     while on() {
         let result = api.events(|event| {
             app.update(move |s, tx| {
@@ -259,8 +368,13 @@ fn follow(app: &rune::AppHandle<State>, api: &api::Api, on: &dyn Fn() -> bool) {
             eprintln!("The event stream ended. {e:#}")
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
+        if !on() {
+            return;
+        }
         // What it said meanwhile is lost, so read everything again once it answers.
-        if api.get::<serde_json::Value>("/v1/me").is_ok() {
+        let well = api.get::<serde_json::Value>("/v1/me").is_ok();
+        answers(well);
+        if well {
             app.update(|s, _| s.refresh())
         }
     }
@@ -788,10 +902,265 @@ mod tests {
         window.click("tool-command");
     }
 
+    /// A second Mac uses the bots of the first one: it chats, reads a file and watches the browser there.
+    /// Then it is removed, and has its own bots again. Uses a little of the user's Claude plan.
+    #[test]
+    #[ignore = "needs the engine and an account"]
+    fn two_macs() {
+        use state::{Pane, Panel};
+        let root = std::path::PathBuf::from(std::env::var_os("BOTS_DATA").expect("set BOTS_DATA, so this stays out of your own data"));
+        let second = root.join("second");
+        std::fs::create_dir_all(&second).unwrap();
+        let engines = |of: &std::path::Path| {
+            let found = std::process::Command::new("/usr/bin/pgrep").args(["-f", &format!("user-data-dir={}/data", of.display())]).output().unwrap();
+            String::from_utf8_lossy(&found.stdout).lines().count()
+        };
+        let mut gateway = live_window();
+        gateway.update(|s, _| s.open_settings(Pane::Macs));
+        gateway.frame(0.016);
+        gateway.click("macs-on");
+        gateway.frame(0.016);
+        let code = gateway.state.macs.code.clone().expect("a code to copy");
+        // Its name at home needs the network, which this shouldn't, unless BOTS_PLACE has an address there.
+        let place = std::env::var("BOTS_PLACE").unwrap_or("127.0.0.1".into());
+        let code = format!("{}@{place}", code.split_once('@').unwrap().0);
+
+        // Without this the second Mac would make a bot of its own.
+        prefs::Prefs { started: true, ..Default::default() }.write(&second.join("window.json")).unwrap();
+        // SAFETY: the threads that go on from here only wait.
+        unsafe { std::env::set_var("BOTS_DATA", &second) };
+        let mut other = app().headless_runtime_with_on_ready((1120.0, 900.0), Env::default());
+        wait(&mut other, "second engine ready", |s| s.phase == Phase::Ready && s.signed_in());
+        assert!(other.state.bots.is_empty() && engines(&second) > 0);
+        other.update(move |s, _| {
+            s.open_settings(Pane::Macs);
+            s.macs.invitation = rune::TextEdit::new(code)
+        });
+        other.frame(0.016);
+        other.click("join-gateway");
+        wait(&mut other, "the first Mac's bot shows", |s| !s.is_gateway() && s.phase == Phase::Ready && s.bots.len() == 1 && s.ready());
+        wait(&mut gateway, "the first Mac lists it", |s| s.macs.macs.len() == 1);
+        assert_ne!(gateway.state.macs.code.as_deref().map(|c| c.split_once('@').unwrap().0.to_owned()), None, "the next Mac gets a new code");
+        let start = std::time::Instant::now();
+        while engines(&second) > 0 {
+            assert!(start.elapsed().as_secs() < 15, "the second engine still runs");
+            std::thread::sleep(std::time::Duration::from_millis(200))
+        }
+
+        other.update(|s, _| s.settings = None);
+        gateway.update(|s, _| s.settings = None);
+        let replied: Check = |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.item_type == "agentMessage");
+        say(&mut other, "Write the word marmalade into a new file jam.txt in your folder. Then say only: done.".into());
+        wait(&mut other, "it is at work", |s| !s.turns.is_empty());
+        wait(&mut other, "the bot answers the second Mac", replied);
+        let last = other.state.page.messages.last().unwrap().id.clone();
+        let here = std::path::Path::new(&gateway.state.bots[0].workspace_path).join("jam.txt");
+        assert!(here.starts_with(&root) && !here.starts_with(&second), "{here:?}");
+        assert!(std::fs::read_to_string(&here).unwrap().contains("marmalade"));
+        for _ in 0..100 {
+            gateway.frame(0.05);
+            std::thread::sleep(std::time::Duration::from_millis(20))
+        }
+        assert_eq!(gateway.state.page.messages.last().map(|m| m.id.clone()), Some(last), "both show the same chat");
+
+        other.update(|s, _| s.show_panel(Panel::Memory));
+        wait(&mut other, "the file is listed", |s| s.files.iter().any(|f| f.name == "jam.txt"));
+        let (bot, linked) = (other.state.bots[0].id.clone(), other.state.macs.gateway.clone().unwrap());
+        let copy = linked.fetch(&bot, &here).unwrap();
+        assert!(copy != here && std::fs::read_to_string(&copy).unwrap().contains("marmalade"));
+
+        // Its folder is the same on both, and an edit on the second Mac reaches the bot's own file.
+        wait(&mut other, "the bot's folder came", |s| s.macs.shared.folders.values().any(|f| f.join("jam.txt").is_file()));
+        let shared = other.state.shared(&here).unwrap();
+        assert!(shared.starts_with(second.join("Mochis")) && std::fs::read_to_string(&shared).unwrap().contains("marmalade"));
+        std::fs::write(&shared, "cardamom").unwrap();
+        let start = std::time::Instant::now();
+        while std::fs::read_to_string(&here).unwrap() != "cardamom" {
+            assert!(start.elapsed().as_secs() < 20, "the edit didn't arrive");
+            other.frame(0.05);
+            std::thread::sleep(std::time::Duration::from_millis(50))
+        }
+        println!("the edit arrived after {:.1} s", start.elapsed().as_secs_f32());
+
+        other.update(|s, _| {
+            s.show_panel(Panel::Screen);
+            s.address = rune::TextEdit::new("https://example.com");
+            s.browse()
+        });
+        wait(&mut other, "the first Mac's browser shows", |s| s.view.as_ref().is_some_and(|v| v.frame.is_some()));
+
+        // It may be put to sleep, or stop sharing for a while. The other Mac finds it again by itself.
+        // Meanwhile it shows the chats from its copy, and keeps what is written.
+        wait(&mut other, "the chats are copied", |s| s.macs.kept.as_ref().is_some_and(|k| k.at().is_some()));
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        let last = gateway.state.page.messages.last().unwrap().id.clone();
+        gateway.update(|s, _| s.flip_macs());
+        wait(&mut other, "the first Mac is away", |s| s.macs.away.is_some());
+        other.update(|s, _| {
+            let chat = s.open.take().unwrap();
+            s.page = Default::default();
+            s.show(chat)
+        });
+        wait(&mut other, "the copy shows", |s| s.bots.len() == 1 && !s.page.messages.is_empty());
+        assert_eq!(other.state.page.messages.last().unwrap().id, last);
+        assert!(!other.state.ready() && other.state.notice.is_none(), "{:?}", other.state.notice);
+        for words in ["Say only: apple.", "Say only: pear."] {
+            say(&mut other, words.into())
+        }
+        // A file waits with its message too.
+        let spice = second.join("spice.txt");
+        std::fs::write(&spice, "saffron").unwrap();
+        other.update(move |s, _| s.attach(vec![spice]));
+        wait(&mut other, "the file is with the message", |s| s.attachments.len() == 1);
+        say(&mut other, "Read the attached file and say only the word in it.".into());
+        assert_eq!(other.state.macs.outbox.all.len(), 3, "{:?}", other.state.notice);
+        gateway.update(|s, _| s.flip_macs());
+        wait(&mut other, "it is back", |s| s.phase == Phase::Ready && s.macs.away.is_none() && s.bots.len() == 1 && s.ready());
+        wait(&mut other, "what was written meanwhile is sent", |s| s.macs.outbox.all.is_empty());
+        wait(&mut other, "the bot answers it", |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.text.to_lowercase().contains("saffron")));
+        let asked: Vec<&str> = other.state.page.messages.iter().filter(|m| m.author == "user" && m.text.starts_with("Say only: ")).map(|m| m.text.as_str()).collect();
+        assert_eq!(asked, ["Say only: apple.", "Say only: pear."], "each once, in order");
+        assert!(std::fs::read_dir(second.join("remote/chats")).unwrap().count() == 1);
+        // The database stays on the gateway, and what the other Mac keeps doesn't mix with an engine's.
+        let found = std::process::Command::new("/usr/bin/find").arg(second.join("remote")).args(["-name", "*.db*", "-o", "-name", "*.sqlite*"]).output().unwrap();
+        assert!(found.status.success() && found.stdout.is_empty(), "{}", String::from_utf8_lossy(&found.stdout));
+        assert!(second.join("remote/files.json").is_file() && root.join("data/openbot.db").is_file() && !root.join("remote").exists());
+
+        gateway.update(|s, _| {
+            let id = s.macs.macs[0].id.clone();
+            s.remove_mac(&id)
+        });
+        wait(&mut other, "it is told that it was removed", |s| matches!(&s.phase, Phase::Away(why) if why.contains("doesn't know this Mac")));
+        assert!(other.state.bots.is_empty() && std::fs::read_dir(second.join("remote/chats")).unwrap().count() == 0, "its chats are gone");
+        wait(&mut other, "and its files", |s| !s.macs.places.root.exists());
+        other.update(|s, _| s.set_gateway(None));
+        wait(&mut other, "its own engine is back", |s| s.is_gateway() && s.phase == Phase::Ready && s.signed_in());
+        assert!(other.state.bots.is_empty() && gateway.state.bots.len() == 1);
+        other.state.engine.stop();
+        gateway.state.engine.stop()
+    }
+
     fn say(window: &mut Runtime<State>, text: String) {
         window.update(move |s, _| s.composer = rune::TextEdit::new(text));
         window.frame(0.016);
         window.click("send");
+    }
+
+    /// As `live`, for a Mac that takes over from the gateway, which then takes over again.
+    #[test]
+    #[ignore = "needs the engine and a signed-in claude"]
+    fn the_gateway_moves() {
+        use state::Pane;
+        let root = std::path::PathBuf::from(std::env::var_os("BOTS_DATA").expect("set BOTS_DATA, so this stays out of your own data"));
+        let second = root.join("second");
+        std::fs::create_dir_all(&second).unwrap();
+        // SAFETY: nothing else in this test runs yet. It runs by itself.
+        unsafe { std::env::set_var("BOTS_MACS_PLACE", "127.0.0.1:47831") };
+        let replied: Check = |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.item_type == "agentMessage");
+        let mut one = live_window();
+        say(&mut one, "My favorite jam is marmalade. Say only: noted.".into());
+        wait(&mut one, "bot told", replied);
+        let folder = std::path::PathBuf::from(&one.state.bots[0].workspace_path);
+        // Larger than one part of a copy, and different all the way.
+        let large: Vec<u8> = (0..5_000_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+        std::fs::write(folder.join("large.bin"), &large).unwrap();
+        std::fs::write(folder.join("plan.txt"), "Thursday").unwrap();
+        one.update(|s, _| {
+            let id = s.bots[0].id.clone();
+            s.pin(&id);
+            s.open_settings(Pane::Macs)
+        });
+        one.frame(0.016);
+        one.click("macs-on");
+        one.frame(0.016);
+        let code = one.state.macs.code.clone().expect("a code to copy");
+
+        prefs::Prefs { started: true, ..Default::default() }.write(&second.join("window.json")).unwrap();
+        // SAFETY: the threads that go on from here only wait.
+        unsafe {
+            std::env::set_var("BOTS_DATA", &second);
+            std::env::set_var("BOTS_MACS_PLACE", "127.0.0.1:47832")
+        };
+        let mut two = app().headless_runtime_with_on_ready((1120.0, 900.0), Env::default());
+        wait(&mut two, "second engine ready", |s| s.phase == Phase::Ready && s.signed_in());
+        two.update(move |s, _| {
+            s.open_settings(Pane::Macs);
+            s.macs.invitation = rune::TextEdit::new(code)
+        });
+        two.frame(0.016);
+        two.click("join-gateway");
+        wait(&mut two, "the bot shows", |s| !s.is_gateway() && s.phase == Phase::Ready && s.bots.len() == 1 && s.ready());
+        wait(&mut two, "its folder came", |s| s.macs.shared.folders.values().any(|f| f.join("plan.txt").is_file() && f.join("large.bin").is_file()));
+        // Two choices of its own window, and an edit that the gateway doesn't have yet.
+        let here = two.state.macs.shared.folders.values().next().unwrap().clone();
+        two.update(|s, _| {
+            let id = s.bots[0].id.clone();
+            s.pin(&id)
+        });
+        std::fs::write(here.join("plan.txt"), "Friday").unwrap();
+
+        // Both windows go on during a move, as each asks the other.
+        fn both(from: &mut Runtime<State>, to: &mut Runtime<State>, what: &str, until: impl Fn(&State, &State) -> bool) -> Vec<String> {
+            let (start, mut seen) = (std::time::Instant::now(), vec![]);
+            while !until(&from.state, &to.state) {
+                assert!(start.elapsed().as_secs() < 90, "{what}: {:?} {:?} {:?} {seen:?}", to.state.macs.fault, to.state.phase, from.state.phase);
+                from.frame(0.05);
+                to.frame(0.05);
+                if let Some(moving) = &to.state.macs.moving
+                    && seen.last() != Some(&moving.step.words)
+                {
+                    assert!(!to.state.can_send());
+                    seen.push(moving.step.words.clone())
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            println!("  {what}: {:.1} s", start.elapsed().as_secs_f32());
+            seen
+        }
+        // One that is called off changes nothing.
+        two.frame(0.016);
+        two.click("take-over");
+        both(&mut one, &mut two, "the gateway holds still", |from, _| from.macs.leaving.is_some());
+        assert!(!one.state.can_send());
+        two.update(|s, _| s.stop_moving());
+        both(&mut one, &mut two, "it is called off", |from, to| to.macs.moving.is_none() && from.macs.leaving.is_none());
+        assert!(one.state.is_gateway() && !two.state.is_gateway() && one.state.can_send() && two.state.macs.fault.is_none());
+
+        let old = one.state.bots[0].clone();
+        two.frame(0.016);
+        two.click("take-over");
+        let seen = both(&mut one, &mut two, "it moved", |from, to| to.macs.moving.is_none() && to.is_gateway() && !from.is_gateway() && to.macs.fault.is_none());
+        println!("  {seen:#?}");
+        assert!(seen.iter().any(|words| words.starts_with("Copying from")));
+        let ready = |s: &State| s.phase == Phase::Ready && s.macs.away.is_none() && s.bots.len() == 1 && s.signed_in();
+        both(&mut one, &mut two, "both show the bot", |from, to| ready(from) && ready(to));
+        assert_eq!(two.state.macs.macs.len(), 1, "the old gateway is one of its Macs");
+        let new = two.state.bots[0].clone();
+        assert_eq!((&new.name, &new.model, &two.state.prefs.pinned), (&old.name, &old.model, &vec![new.id.clone()]));
+        let moved = std::path::PathBuf::from(&new.workspace_path);
+        assert!(moved.starts_with(&second) && std::fs::read(moved.join("large.bin")).unwrap() == large);
+        assert_eq!(std::fs::read_to_string(moved.join("plan.txt")).unwrap(), "Friday", "the last edit came along");
+        assert!(second.join("data/openbot.db").is_file() && root.join("remote").is_dir());
+        both(&mut one, &mut two, "its own copy is gone", |_, _| !here.exists() && std::fs::read_dir(second.join("remote/chats")).map_or(0, |all| all.count()) == 0);
+        two.update(|s, _| {
+            s.settings = None;
+            let id = s.bots[0].id.clone();
+            s.show(state::Chat::Bot(id))
+        });
+        both(&mut one, &mut two, "the old chat shows", |_, to| to.ready() && to.page.messages.iter().any(|m| m.text.contains("marmalade")));
+        say(&mut two, "What is my favorite jam? Say only the word.".into());
+        wait(&mut two, "the bot remembers", |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.text.to_lowercase().contains("marmalade")));
+
+        // And back. The bot that stayed behind is older, so it goes.
+        both(&mut one, &mut two, "the first Mac has the files", |from, _| from.macs.shared.folders.values().any(|f| f.join("plan.txt").is_file()));
+        one.update(|s, _| s.take_over());
+        both(&mut two, &mut one, "it moved back", |from, to| to.macs.moving.is_none() && to.is_gateway() && !from.is_gateway());
+        both(&mut two, &mut one, "only the newer bot is left", |from, to| ready(from) && ready(to));
+        let last = one.state.bots[0].clone();
+        assert!(last.id != old.id && one.state.prefs.pinned == [last.id.clone()], "{:?}", one.state.prefs.pinned);
+        assert_eq!(std::fs::read_to_string(std::path::Path::new(&last.workspace_path).join("plan.txt")).unwrap(), "Friday");
+        two.state.engine.stop();
+        one.state.engine.stop()
     }
 
     /// As `live`, for a backup that another Mac restores and then goes on with. It never touches the

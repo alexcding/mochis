@@ -22,6 +22,7 @@ There is no account to make and no server of ours. Mochis uses the logins of the
 - **Voice chat** with any bot, and **dictation**, through the Codex command-line tool
 - **Threads** off any reply, and **search** in one chat (⌘F) or in all of them (⌘K)
 - Your **phone**: read chats, send messages, and answer questions and requests from its browser
+- **Several Macs**: one runs the bots, and the others show the same chats
 - **Backups** in your iCloud Drive, which another Mac can restore
 - **Notifications** when a bot is done or needs you. Right-click a chat to mute it
 - **Rules** that answer a bot's requests for you: always ask, or never ask
@@ -79,11 +80,42 @@ Turn on Settings, Phone and scan the code. Your phone's browser then opens a pag
 
 The keys are in `~/Library/Application Support/Bots/phones.json`, which only you can read.
 
+## Several Macs
+
+One Mac is the gateway. It runs every bot, with its own tools, browser and files. The others show the same chats and run nothing themselves.
+
+1. On the Mac that is to be the gateway, open Settings, Macs, turn on **Make this Mac the gateway** and copy the code.
+2. On each other Mac, open Settings, Macs and paste a code under **Connect to a gateway**.
+
+- There is no account. The Macs talk to each other directly, on the same network or over [Tailscale](https://tailscale.com). They don't need the same Apple Account. Bots work only while the gateway is awake, with Mochis open.
+- The code works once, and only while it shows. Each Mac then gets a key of its own, and you can remove one at any time.
+- Everything between them is sealed with that key (XChaCha20-Poly1305), and a copied connection is refused. Somebody who gets hold of a key could also read what they recorded earlier.
+- Another Mac can do nearly everything you can do on the gateway, including changing bots. Rules, phones, backups and adding tools stay on the gateway.
+- Each Mac keeps a copy of the newest 200 messages in every chat, to read while the gateway is away. Threads and search need the gateway. The copy is deleted when you disconnect, or when that Mac next connects after you remove it.
+- You can go on writing while the gateway is away. Up to 50 messages wait on that Mac, and go out in order once the gateway is back. One that waited for two days is only sent if you say so. Files up to 100 MB wait with their message. Disconnecting or removing the Mac also deletes what still waits.
+- Only the gateway writes to iCloud Drive, and only its own backups. The others never do.
+- The folder of every bot is kept the same on each Mac, in `~/Mochis`. An edit, a new file or a deletion takes about five seconds to reach the other side, or happens once the gateway is back. If a file changed on both, both versions stay, and yours gets the name of your Mac. Deleted files go to the Trash.
+- Hidden files, links, `node_modules`, `target`, `__pycache__` and files over 100 MB aren't synced, and neither is anything past the first 3000 files of a bot. You can still open one of the newest 500 files from the Files list, as a copy.
+- When you disconnect, or are removed, the folders in `~/Mochis` go to the Trash of that Mac. The gateway keeps its own.
+- Another Mac can become the gateway. In its Settings, Macs, press **Switch** beside **Make this Mac the gateway**. It first copies every bot, chat, memory, setting and file, and shows how far it is. The bots take no messages meanwhile. The two change places only once every file has arrived, and if anything fails or you cancel, the old gateway stays the gateway.
+- The new gateway has to be signed in to the tools your bots use, because logins aren't copied. Phones, backups, standing rules and any third Mac have to be set up again on it. The old gateway keeps its version of the bots, unused, until it becomes the gateway again and they are replaced. If you disconnect it instead, it runs them again, routines too.
+- A Mac that goes over to a gateway keeps its own bots. They come back when you disconnect.
+
+What each Mac stores, and where:
+
+| | Gateway | Other Macs |
+|---|---|---|
+| Database, bots and their tools | `~/Library/Application Support/Bots` | Never copied |
+| Copy of the chats, and messages that wait | None | `~/Library/Application Support/Mochis Remote` |
+| The bots' folders | In `Bots/agents` | `~/Mochis` |
+
+A Mac that had bots of its own before it connected keeps those in its own `Bots` folder, unused until you disconnect. The keys are in `Bots/macs.json` on every Mac. Only your user can read the keys and the copies of chats, but they aren't encrypted there.
+
 ## Backup
 
 Turn on Settings, Backup on the Mac that runs your bots. It then saves a copy to `Bots Backup` in iCloud Drive after something changes, at most once an hour, or when you press Back Up Now. It is off until you turn it on.
 
-- One Mac makes the backups. If you turn it on somewhere else, that Mac takes over and the first one stops. This is a backup, not a sync: chats don't appear on another Mac until you restore one there.
+- One Mac makes the backups. If you turn it on somewhere else, that Mac takes over and the first one stops. This is a backup, not a sync. To use the same chats on another Mac, see [Several Macs](#several-macs).
 - A copy holds your bots, chats, groups, memories, routines and the files in their folders. It has no logins, permissions, rules or phone keys, so a restored bot starts with the limits of a new one.
 - Each copy is encrypted on this Mac (XChaCha20-Poly1305). Only the recovery code opens it, so keep that somewhere else too, such as your passwords app.
 - Every copy is a full one. The newest three are kept, and the last one of each of the past seven days with a backup.
@@ -105,7 +137,7 @@ The window is Rust and Rune. It talks to the engine over a loopback address, and
 
 Five tests need more, so they are ignored by default. Give each an empty `BOTS_DATA` folder:
 
-- `tests::live`, `tests::threads_search_and_rules` and `tests::backup_and_restore` drive the window against a real engine and use a little of your Claude plan. Set `BOTS_ENGINE` to a copy of `OpenBot.app`. They never use your Codex account.
+- `tests::live`, `tests::threads_search_and_rules`, `tests::two_macs` and `tests::backup_and_restore` drive the window against a real engine and use a little of your Claude plan. Set `BOTS_ENGINE` to a copy of `OpenBot.app`. They never use your Codex account.
 - `tests::a_cli_is_added_and_used` needs the same, and adds a pretend tool, `tests/quill.py`, so it uses no plan.
 - `download` fetches and checks the engine.
 

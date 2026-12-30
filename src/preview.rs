@@ -170,6 +170,42 @@ pub const SCENES: &[Scene] = &[
         s.phones = crate::phone::sample();
         s.settings = Some(Pane::Phone)
     }),
+    ("macs", |s| {
+        chat(s);
+        s.macs = crate::macs::sample();
+        s.settings = Some(Pane::Macs)
+    }),
+    ("macs-off", |s| {
+        chat(s);
+        s.settings = Some(Pane::Macs)
+    }),
+    ("macs-away", |s| {
+        chat(s);
+        s.macs = crate::macs::sample_away();
+        s.settings = Some(Pane::Macs)
+    }),
+    ("macs-moving", |s| {
+        chat(s);
+        s.macs = crate::macs::sample_away();
+        s.macs.moving = Some(crate::moving::sample());
+        s.settings = Some(Pane::Macs)
+    }),
+    ("chat-away", |s| {
+        chat(s);
+        s.macs = crate::macs::sample_away();
+        s.macs.away = crate::ui::time::read("2026-12-29T10:42:00Z")
+    }),
+    ("chat-unsent", |s| {
+        chat(s);
+        s.macs = crate::macs::sample_away();
+        s.macs.away = crate::ui::time::read("2026-12-29T10:42:00Z");
+        s.macs.outbox = crate::outbox::sample(s.open.clone().unwrap())
+    }),
+    ("general-away", |s| {
+        chat(s);
+        s.macs = crate::macs::sample_away();
+        s.settings = Some(Pane::General)
+    }),
     ("backup", |s| {
         chat(s);
         s.backup = crate::backup::sample();
@@ -265,6 +301,10 @@ pub const SCENES: &[Scene] = &[
     }),
     ("starting", |s| s.phase = Phase::Starting),
     ("download", |s| s.phase = Phase::Downloading(122_000_000, 304_953_039)),
+    ("away", |s| {
+        s.macs = crate::macs::sample_away();
+        s.phase = Phase::Away("It can't be reached. It has to be awake, with Mochis open, on the same network or on Tailscale".into())
+    }),
     ("failed", |s| s.phase = Phase::Failed("The engine can't open its database.".into())),
 ];
 

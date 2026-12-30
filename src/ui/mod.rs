@@ -9,7 +9,7 @@ mod sheets;
 mod sidebar;
 mod theme;
 mod thread;
-mod time;
+pub mod time;
 mod voice;
 
 pub use quick::{SIZE as QUICK_SIZE, view as quick};
@@ -67,6 +67,7 @@ icons! {
     MIC_OFF = "bots-mic-off" r#"<path d="M3 3L13 13M6 6V7.2Q6 9.2 8 9.2M10 7.4V4Q10 2 8 2Q6.7 2 6.2 3.1M3.6 7.6Q3.8 11.4 8 11.4Q9.6 11.4 10.6 10.8M12.4 7.6Q12.4 8.6 12 9.4M8 11.4V14" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     CAPTIONS = "bots-captions" r#"<rect x="2" y="3.4" width="12" height="9.2" rx="2.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M4.8 8H4.9M8 8H8.1M11.1 8H11.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/>"#;
     HANG_UP = "bots-hang-up" r#"<path d="M2.4 9.6Q2 7.6 4 6.7Q8 5 12 6.7Q14 7.6 13.6 9.6Q13.4 10.8 12.2 10.5L10.8 10.1Q9.9 9.8 9.9 8.9V8.3Q8 7.8 6.1 8.3V8.9Q6.1 9.8 5.2 10.1L3.8 10.5Q2.6 10.8 2.4 9.6Z" fill="currentColor"/>"#;
+    MACS = "bots-macs" r#"<path d="M2.6 9.6V4.4Q2.6 3 4 3H10Q11.400 3 11.400 4.400V5M1.600 11.600H6.200" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><rect x="8.200" y="7" width="6" height="6.200" rx="1.300" stroke="currentColor" stroke-width="1.2" fill="none"/>"#;
     CLOUD = "bots-cloud" r#"<path d="M5 12.4H4.6Q2 12.2 2 9.9Q2 7.8 4.1 7.4Q4.5 3.9 8 3.9Q11.2 3.9 11.8 6.9Q14 7.2 14 9.6Q14 12.2 11.4 12.4H11M8 13.2V8.4M6 10.2L8 8.2L10 10.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     CHECK = "bots-check" r#"<path d="M3.6 8.4L6.7 11.5L12.6 4.9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     PAUSE = "bots-pause" r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6.7 6V10M9.3 6V10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#;
@@ -253,6 +254,7 @@ fn face(s: &State, k: &Kit, chat: &Chat, size: f32) -> El {
     face_on(s, k, chat, size, k.c.bg_base)
 }
 
+pub use panel::show_file;
 pub use sheets::capital;
 
 /// The key of a face that watches the pointer.
@@ -332,6 +334,18 @@ fn shimmer(words: &str, font: TextStyle, k: &Kit) -> El {
 }
 
 /// A line across the top for something that went wrong.
+/// Says that the chats come from the copy on this Mac, and how old it is.
+fn away(s: &State, k: &Kit) -> Option<El> {
+    let words = if let Some(leaving) = &s.macs.leaving {
+        format!("Everything is moving to {}. You can go on once that is done.", leaving.name)
+    } else if let Some(moving) = &s.macs.moving {
+        format!("Everything is moving to this Mac. {}.", moving.step.words)
+    } else {
+        format!("{} is away. Last updated: {}", s.their_mac(), time::full(s.macs.away?))
+    };
+    Some(row().key("away").w_full().px(16.0).py(8.0).justify_center().fill(k.c.layer_01).child(label(words, k.ty.small, k.c.text_muted).wrap()))
+}
+
 fn notice(s: &State, k: &Kit) -> Option<El> {
     let message = s.notice.as_ref()?;
     Some(
