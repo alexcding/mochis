@@ -95,6 +95,8 @@ pub struct Server {
     run: String,
     open: AtomicBool,
     crowd: AtomicUsize,
+    /// Live screens open, by phone.
+    screens: Mutex<HashMap<String, usize>>,
     act: Act,
 }
 
@@ -164,6 +166,7 @@ impl Server {
             run: uuid::Uuid::new_v4().to_string(),
             open: AtomicBool::new(false),
             crowd: AtomicUsize::new(0),
+            screens: Mutex::default(),
             act,
         }
     }
@@ -233,9 +236,39 @@ impl Server {
         TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(1)).ok();
     }
 
-    fn serve(&self, mut stream: TcpStream) -> Result<()> {
+    fn serve(self: &Arc<Self>, mut stream: TcpStream) -> Result<()> {
         stream.set_write_timeout(Some(PATIENCE))?;
-        let (status, kind, body) = match read(&stream)? {
+        let (asked, body, host) = read(&stream)?;
+        let (status, kind, body) = match (asked, body) {
+            (Asked::Screen { ws_key, who }, _) => {
+                let key = lock(&self.saved).phones.iter().find(|p| p.id == who).and_then(|p| unhex(&p.key));
+                let Some(key) = key.filter(|_| self.open.load(Ordering::SeqCst)) else {
+                    write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+                    return Ok(());
+                };
+                // It stays only while the user lets phones have the screen, and this phone is still theirs.
+                // Two at a time for a phone, as a reconnect may overlap the session before it.
+                let mut screens = lock(&self.screens);
+                if screens.get(&who).is_some_and(|n| *n >= 2) {
+                    drop(screens);
+                    write!(stream, "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+                    return Ok(());
+                }
+                *screens.entry(who.clone()).or_default() += 1;
+                drop(screens);
+                let (server, leaving) = (self.clone(), who.clone());
+                let done = crate::screen::run(stream, &ws_key, &key, move || {
+                    if !server.open.load(Ordering::SeqCst) || !lock(&server.saved).phones.iter().any(|p| p.id == who) {
+                        bail!("This phone was removed.")
+                    }
+                    let socket = (server.act)(json!({"do": "screen-socket"}))?;
+                    Ok(PathBuf::from(socket.as_str().context("The screen isn't shared.")?))
+                });
+                if let Some(n) = lock(&self.screens).get_mut(&leaving) {
+                    *n = n.saturating_sub(1)
+                }
+                return done;
+            }
             (Asked::Page, _) => ("200 OK", "text/html; charset=utf-8", PAGE.to_vec()),
             (Asked::Faces, _) => ("200 OK", "image/webp", FACES.to_vec()),
             (Asked::Mochis, _) => ("200 OK", "image/webp", MOCHIS.to_vec()),
@@ -260,7 +293,7 @@ impl Server {
             stream,
             "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: {keep}\r\nConnection: close\r\n\
              X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; \
-             img-src 'self' data:; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self'; base-uri 'none'; \
+             img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self' ws://{host}; base-uri 'none'; \
              form-action 'none'; frame-ancestors 'none'\r\n\r\n",
             body.len()
         )?;
@@ -294,7 +327,11 @@ impl Server {
         } else {
             let (number, mut seen) = (asked["number"].as_u64()?, lock(&self.seen));
             // A question that waits for news has numbers of its own, since others are asked meanwhile.
-            let newest = seen.entry(if asked["do"] == "follow" { format!("{who} follow") } else { who.clone() }).or_default();
+            let lane = match asked["do"].as_str() {
+                Some(own @ ("follow" | "screen")) => format!("{who} {own}"),
+                _ => who.clone(),
+            };
+            let newest = seen.entry(lane).or_default();
             // It may be late, or the phone's clock was set back. Its own phone can ask again.
             if number <= *newest {
                 let seen = json!({"seen": *newest});
@@ -316,6 +353,8 @@ impl Server {
 }
 
 enum Asked {
+    /// The live screen, over a WebSocket.
+    Screen { ws_key: String, who: String },
     Page,
     Faces,
     Mochis,
@@ -325,11 +364,12 @@ enum Asked {
     Nothing,
 }
 
-/// Reads one request, as long as it is small and doesn't dawdle.
-fn read(stream: &TcpStream) -> Result<(Asked, Vec<u8>)> {
+/// Reads one request, as long as it is small and doesn't dawdle, with the host it was sent to.
+fn read(stream: &TcpStream) -> Result<(Asked, Vec<u8>, String)> {
     let end = Instant::now() + PATIENCE;
     let mut from = BufReader::new(Hurried { stream, end });
     let (mut first, mut length, mut room) = (String::new(), 0, 16 << 10);
+    let (mut host, mut ws_key, mut upgrade) = (String::new(), None, false);
     loop {
         let mut line = String::new();
         let count = (&mut from).take(room).read_line(&mut line)?;
@@ -347,6 +387,15 @@ fn read(stream: &TcpStream) -> Result<(Asked, Vec<u8>)> {
             && name.eq_ignore_ascii_case("content-length")
         {
             length = value.trim().parse()?
+        } else if let Some((name, value)) = line.split_once(':') {
+            let value = value.trim();
+            match name.to_ascii_lowercase().as_str() {
+                // Only a name and a port: it goes into the page's rules.
+                "host" if value.chars().all(|c| c.is_ascii_alphanumeric() || ".:-[]".contains(c)) => host = value.to_owned(),
+                "sec-websocket-key" => ws_key = Some(value.to_owned()),
+                "upgrade" => upgrade = value.eq_ignore_ascii_case("websocket"),
+                _ => {}
+            }
         }
     }
     if length > LARGEST {
@@ -362,9 +411,12 @@ fn read(stream: &TcpStream) -> Result<(Asked, Vec<u8>)> {
         (Some("GET"), Some("/loro-1.21.3.js")) => Asked::Loro,
         (Some("GET"), Some("/loro-1.21.3.wasm")) => Asked::LoroWasm,
         (Some("POST"), Some("/ask")) => Asked::Letter,
+        (Some("GET"), Some(path)) if upgrade && ws_key.is_some() && path.starts_with("/screen?who=") => {
+            Asked::Screen { ws_key: ws_key.unwrap_or_default(), who: path["/screen?who=".len()..].chars().take(64).collect() }
+        }
         _ => Asked::Nothing,
     };
-    Ok((asked, body))
+    Ok((asked, body, host))
 }
 
 /// A connection that has to be done by a certain time, however slowly it sends.
@@ -506,7 +558,7 @@ impl State {
     fn phone_asks(&mut self, asked: &Value) -> Result<Next> {
         let text = |name: &str| asked[name].as_str().unwrap_or_default().to_owned();
         let done = |_| Ok(Next::Done(Value::Null));
-        if !["look", "read", "seen"].contains(&&*text("do")) {
+        if !["look", "read", "seen", "screen-on", "screen-socket"].contains(&&*text("do")) {
             self.phones.bell.ring()
         }
         match asked["do"].as_str().unwrap_or_default() {
@@ -574,6 +626,8 @@ impl State {
                 let answers = asked["answers"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned));
                 done(self.answer(request, question, answers.collect()))
             }
+            "screen-on" => Ok(Next::Done(json!(self.prefs.phone_screen))),
+            "screen-socket" => Ok(Next::Done(json!(self.screen_helper()?.socket()))),
             _ => bail!("Mochis on this Mac doesn't know this request. Reload the page."),
         }
     }
@@ -776,6 +830,50 @@ mod tests {
     use crate::preview;
     use std::sync::OnceLock;
 
+    /// Stands in for the computer-use helper, for the screen.
+    fn fake_helper() -> (PathBuf, Arc<Mutex<Vec<Value>>>) {
+        use std::os::unix::net::UnixListener;
+        let socket = folder("try-screen").with_file_name("h.sock");
+        std::fs::remove_file(&socket).ok();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let told = Arc::new(Mutex::new(vec![]));
+        let noted = told.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let noted = noted.clone();
+                std::thread::spawn(move || {
+                    let mut to = stream.try_clone().unwrap();
+                    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                        let asked: Value = serde_json::from_str(&line).unwrap();
+                        let args = &asked["args"];
+                        let data = match asked["cmd"].as_str().unwrap() {
+                            "shot_display" => json!({"data": crate::computer::base64(SCREEN), "width": 64, "height": 40}),
+                            "shot_window" => json!({"data": crate::computer::base64(SCREEN), "width": 64, "height": 40}),
+                            "shot" => {
+                                std::fs::write(args["out"].as_str().unwrap(), SCREEN).unwrap();
+                                json!({"path": args["out"], "width": 64, "height": 40})
+                            }
+                            "remote_focus" => json!({"editable": true, "secure": false}),
+                            "remote_cursor_shape" => json!({"ok": true, "id": "arrow", "png": crate::computer::base64(SCREEN), "width": 20, "height": 20, "hot_x": 2, "hot_y": 2, "scale": 1}),
+                            "remote_scroll_info" => json!({"scroll": {"value": 0.3, "visible": 0.4}}),
+                            "screen_windows" => json!({"windows": [{"id": 5, "app": "Notes", "title": "Shopping", "thumb": crate::computer::base64(SCREEN)}]}),
+                            "remote_input" | "remote_cursor" | "lock_screen" => {
+                                lock(&noted).push(json!({"cmd": asked["cmd"], "args": args}));
+                                json!({"ok": true})
+                            }
+                            _ => json!({}),
+                        };
+                        writeln!(to, "{}", json!({"id": asked["id"], "ok": true, "data": data})).unwrap();
+                    }
+                });
+            }
+        });
+        (socket, told)
+    }
+
+    /// A small blue picture, for a screen.
+    const SCREEN: &[u8] = &[255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 2, 0, 0, 1, 0, 1, 0, 0, 255, 254, 0, 16, 76, 97, 118, 99, 54, 51, 46, 50, 52, 46, 49, 48, 48, 0, 255, 219, 0, 67, 0, 8, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 8, 8, 8, 7, 7, 7, 6, 6, 7, 7, 8, 8, 8, 8, 9, 9, 9, 8, 8, 8, 8, 9, 9, 10, 10, 10, 12, 12, 11, 11, 14, 14, 14, 17, 17, 20, 255, 196, 0, 77, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 192, 0, 17, 8, 0, 40, 0, 64, 3, 1, 34, 0, 2, 17, 0, 3, 17, 0, 255, 218, 0, 12, 3, 1, 0, 2, 17, 3, 17, 0, 63, 0, 152, 6, 132, 148, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 255, 217];
+
     fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("bots-phone-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -948,11 +1046,16 @@ mod tests {
             let bot = s.bots[1].id.clone();
             s.approvals = vec![serde_json::from_value(json!({"requestId": 7, "agentId": bot, "kind": "command", "command": "rm -rf build && npm run build", "cwd": "~/site", "reason": "The last build has old pictures in it"})).unwrap()];
             let mut said: Vec<Value> = s.page.messages.iter().filter_map(|m| message(m, &m.id, "")).collect();
+            // The screen is shared, with a helper that answers as the real one does, and notes what it was told.
+            s.prefs.phone_screen = true;
+            let (socket, touches) = fake_helper();
+            s.computer.helper = Some(crate::computer::Helper::new(socket));
             for (asked, answer) in take {
                 let word = asked["do"].as_str().unwrap_or_default().to_owned();
                 let reply = match word.as_str() {
                     "read" => Ok(json!(said)),
                     "seen" => Ok(Value::Null),
+                    "touches" => Ok(json!(*lock(&touches))),
                     "send" => {
                         said.push(json!({"id": "new", "mine": true, "by": "", "text": asked["text"], "at": chrono::Utc::now().to_rfc3339(), "asked": null, "files": []}));
                         said.push(json!({"id": "back", "mine": false, "by": "", "text": "Got it: **bold**, `code`, <img src=x onerror=boom()>\n```sh\nls -la\n```\n[a link](https://example.com)", "at": chrono::Utc::now().to_rfc3339(), "asked": null, "files": []}));

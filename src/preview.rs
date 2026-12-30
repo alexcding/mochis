@@ -170,6 +170,14 @@ pub const SCENES: &[Scene] = &[
         s.phones = crate::phone::sample();
         s.settings = Some(Pane::Phone)
     }),
+    ("computer", |s| {
+        chat(s);
+        s.prefs.computer_use = true;
+        s.computer.allowed = Some(crate::computer::Allowed { accessibility: true, screen: false });
+        let app = |bundle: &str, uses, approved: bool| crate::computer::AppChoice { bundle: bundle.into(), uses, approved_at: approved.then(|| "2026-12-30T10:00:00Z".into()), ..Default::default() };
+        s.computer.choices = crate::computer::Choices { strict: true, log: true, apps: vec![app("com.apple.Notes", 12, true), app("com.apple.finder", 3, true), app("com.apple.mail", 0, false)], ..Default::default() };
+        s.settings = Some(Pane::Computer)
+    }),
     ("macs", |s| {
         chat(s);
         s.macs = crate::macs::sample();

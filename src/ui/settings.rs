@@ -2,7 +2,7 @@
 //! dictation, and whether the Mac allows notifications.
 use super::sheets::{pick, pick_tx};
 use super::theme::hairline;
-use super::{CLOUD, GEAR, INFO, KEYS, MACS, PHONE, SHIELD, card, label, open_link, time, wash};
+use super::{CLOUD, CURSOR, GEAR, INFO, KEYS, MACS, PHONE, SHIELD, card, label, open_link, time, wash};
 use crate::avatar::BLOUB;
 use crate::engine::VERSION;
 use crate::prefs::Theme;
@@ -13,9 +13,10 @@ use crate::types::Provider;
 use rune::{El, ScrollSpec, TextStyle, col, el, row};
 use rune_kit::{BySize, Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Progress, SegmentedControl, SelectOption, Switch, SwitchMetrics, TextInput, glyphs};
 
-const PANES: [(Pane, &str, &rune::Icon); 7] = [
+const PANES: [(Pane, &str, &rune::Icon); 8] = [
     (Pane::General, "General", &GEAR),
     (Pane::Permissions, "Permissions", &SHIELD),
+    (Pane::Computer, "Computer Use", &CURSOR),
     (Pane::Phone, "Phone", &PHONE),
     (Pane::Macs, "Macs", &MACS),
     (Pane::Backup, "Backup", &CLOUD),
@@ -43,7 +44,7 @@ pub const SHORTCUTS: [(&str, &str); 15] = [
 
 /// Whether a page is about the Mac that runs the bots. The others leave these to it.
 fn is_gateways(pane: Pane) -> bool {
-    matches!(pane, Pane::Permissions | Pane::Phone | Pane::Backup)
+    matches!(pane, Pane::Permissions | Pane::Computer | Pane::Phone | Pane::Backup)
 }
 
 pub fn view(s: &State, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
@@ -64,6 +65,7 @@ pub fn view(s: &State, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
     let body = match open {
         Pane::General => general(s, k, &mut popups),
         Pane::Permissions => rules(s, k, &mut popups),
+        Pane::Computer => computer(s, k),
         Pane::Phone => phone(s, k),
         Pane::Macs => macs(s, k),
         Pane::Backup => backup(s, k),
@@ -229,6 +231,76 @@ pub fn voices(s: &State, key: &str, k: &Kit, popups: &mut Vec<El>) -> El {
 }
 
 /// The page for the user's phone.
+fn computer(s: &State, k: &Kit) -> El {
+    let on = switch(k, "computer-on", "Let bots use the apps on this Mac", s.prefs.computer_use, State::flip_computer);
+    let about = "They read a window and see a picture of it, then click, type and scroll. They work in the background: your pointer and the app in front stay yours.";
+    let mut all = page().child(group(k, "", [setting(k, "Let bots use the apps on this Mac", about, on)]).key("computer-main"));
+    // The phone's screen needs the same two, from the same place.
+    if s.prefs.computer_use || s.prefs.phone_screen {
+        let line = |title: &str, about: &str, allowed: Option<bool>, screen: bool, key: &'static str| {
+            let control = match allowed {
+                Some(true) => row().gap(6.0).center_y().child(rune::icon(&super::CHECK, 14.0).color(k.c.text_muted)).child(label("Allowed", k.ty.small, k.c.text_muted)),
+                Some(false) => Button::new("Allow").on_press(move |s: &mut State| s.allow_computer(screen)).build(k),
+                None => label("Checking", k.ty.small, k.c.text_muted),
+            };
+            setting(k, title, about, control.key(key))
+        };
+        let allowed = s.computer.allowed;
+        all = all.child(
+            group(
+                k,
+                "macOS asks you about Mochis",
+                [
+                    line("Accessibility", "To read the windows of apps, and to click and type in them", allowed.map(|a| a.accessibility), false, "allow-access"),
+                    line("Screen Recording", if s.prefs.computer_use { "To see a picture of the window it works in" } else { "To show this Mac's screen on your phone" }, allowed.map(|a| a.screen), true, "allow-screen"),
+                ],
+            )
+            .key("computer-allowed"),
+        );
+    }
+    if s.prefs.computer_use {
+        let choices = &s.computer.choices;
+        let mirror = switch(k, "computer-mirror", "Show what a bot does", !choices.hide_mirror, State::flip_mirror);
+        let strict = switch(k, "computer-strict", "Ask before a bot uses a new app", choices.strict, State::flip_strict);
+        let log = switch(k, "computer-log", "Keep a log of what bots do", choices.log, State::flip_action_log);
+        let see = Button::new("Show Log").on_press(State::show_action_log).build(k).key("computer-show-log");
+        all = all.child(
+            group(
+                k,
+                "While a bot works",
+                [
+                    setting(k, "Show what a bot does", "A small window shows the app it works in, and closes when it has been done for a while.", mirror),
+                    setting(k, "Ask before a bot uses a new app", "Bots use only the apps you allow below. Otherwise an app is allowed the first time a bot uses it.", strict),
+                    setting(k, "Keep a log of what bots do", "Each click, key and text, with the app and the time, in a file on this Mac.", row().gap(10.0).center_y().children(choices.log.then_some(see)).child(log)),
+                ],
+            )
+            .key("computer-while"),
+        );
+        // What waits for the user's yes comes first.
+        let mut listed: Vec<&crate::computer::AppChoice> = choices.apps.iter().collect();
+        listed.sort_by_key(|app| (app.approved() || app.revoked_at.is_some(), app.revoked_at.is_some(), std::cmp::Reverse(app.uses)));
+        let apps: Vec<El> = listed
+            .into_iter()
+            .map(|app| {
+                let id = app.bundle.clone();
+                let (about, word, yes) = match () {
+                    _ if app.approved() => (format!("Used {} {}", app.uses, if app.uses == 1 { "time" } else { "times" }), "Remove", false),
+                    _ if app.revoked_at.is_some() => ("Removed".to_owned(), "Allow", true),
+                    _ => ("A bot asked to use it".to_owned(), "Allow", true),
+                };
+                let press = Button::new(word).on_press(move |s: &mut State| s.approve_app(&id, yes)).build(k).key(format!("app-{}", app.bundle));
+                setting(k, &crate::computer::app_name(&app.bundle), &format!("{about} · {}", app.bundle), press)
+            })
+            .collect();
+        if !apps.is_empty() {
+            all = all.child(group(k, "Apps bots may use", apps).key("computer-apps"))
+        }
+    }
+    let fault = s.computer.fault.as_ref().map(|words| label(words, k.ty.small, k.c.danger.fg).wrap().key("computer-fault"));
+    let note = "Bots use these tools without asking each time, so only turn this on if you trust your bots with your apps. They are told to ask you in the chat before anything that sends, buys, deletes or posts. Ask a bot to use an app by name, such as Notes or Music. This comes from Alma's computer use.";
+    all.children(fault).child(col().w_full().px(14.0).child(label(note, k.ty.small, k.c.text_muted).wrap()).key("computer-note"))
+}
+
 fn phone(s: &State, k: &Kit) -> El {
     const SIDE: f32 = 196.0;
     let on = switch(k, "phone-on", "Use Mochis from your phone", s.phones.on, State::flip_phones);
@@ -257,7 +329,15 @@ fn phone(s: &State, k: &Kit) -> El {
             .children(place);
         let code = s.phones.code.as_ref().map(|(_, picture)| el().key("phone-code").size(SIDE, SIDE).radius(12.0).pixels(picture).role("img").label("A code to scan with your phone"));
         let card = card(k).child(row().w_full().padding(14.0).gap(18.0).items_start().children(code).child(words));
-        all = all.child(card)
+        all = all.child(card);
+        let screen = switch(k, "phone-screen", "Show and use this Mac's screen", s.prefs.phone_screen, State::flip_phone_screen);
+        let about = match s.computer.allowed {
+            Some(a) if s.prefs.phone_screen && !(a.accessibility && a.screen) => {
+                "Mochis needs Accessibility and Screen Recording for this. Allow them in Computer Use."
+            }
+            _ => "Your phone sees the screen, and its taps, scrolls and typing move this Mac's pointer and keyboard. Whoever has your phone can use your Mac.",
+        };
+        all = all.child(group(k, "", [setting(k, "Show and use this Mac's screen", about, screen)]).key("phone-screen-group"))
     }
     let phones: Vec<El> = s
         .phones
@@ -705,6 +785,18 @@ fn shortcuts(k: &Kit) -> El {
     group(k, "", rows)
 }
 
+/// Updates, which Mochis looks for by itself each day, or now.
+fn updates(k: &Kit) -> El {
+    match crate::update::unavailable() {
+        _ if crate::update::running() => {
+            let check = Button::new("Check Now").variant(ButtonVariant::Ghost).on_press(|_: &mut State| crate::update::check());
+            setting(k, "Updates", "Mochis looks for a newer version each day, and asks you before it installs one", check.build(k).key("check-updates"))
+        }
+        Some(why) => setting(k, "Updates", why, row()),
+        None => setting(k, "Updates", "Couldn't start the updater in this copy of Mochis", row()),
+    }
+}
+
 fn about(s: &State, k: &Kit) -> El {
     let link = |title: &str, about: &str, url: &'static str| {
         let button = Button::new("Open").variant(ButtonVariant::Ghost).on_press(move |s: &mut State, tx: &mut rune::Tx| open_link(s, url, tx));
@@ -719,10 +811,12 @@ fn about(s: &State, k: &Kit) -> El {
     let data = s.is_gateway().then(|| setting(k, "Your data", "Chats, memory and files, kept on this Mac", show.build(k).key("show-data")));
     group(k, "", [
         setting(k, "Mochis", &format!("Version {}, for personal use", env!("CARGO_PKG_VERSION")), row()),
+        updates(k),
         link("OpenBot", &format!("The engine that runs your bots, version {VERSION}"), "https://github.com/openbot-hub/openbot"),
         link("Bloub", "The flat, plush, sticker and matrix avatars, by Jérémy Perret and MeowSora", BLOUB),
         link("Inter", "The font, by Rasmus Andersson and others", "https://github.com/rsms/inter"),
         link("Rune", "The interface toolkit", "https://github.com/anomalyco/rune"),
         link("Loro", "Keeps chats in step with your phone, by Zixuan Chen and others", "https://github.com/loro-dev/loro"),
+        link("Sparkle", "Keeps Mochis up to date", "https://sparkle-project.org"),
     ].into_iter().chain(data))
 }

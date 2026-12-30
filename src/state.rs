@@ -50,6 +50,7 @@ pub enum Panel {
 pub enum Pane {
     General,
     Permissions,
+    Computer,
     Phone,
     Macs,
     Backup,
@@ -242,6 +243,7 @@ pub struct State {
     pub prefs: Prefs,
     /// The user's phones, and the page for them.
     pub phones: crate::phone::Desk,
+    pub computer: crate::computer::Desk,
     pub backup: crate::backup::Desk,
     pub macs: crate::macs::Desk,
     pub prefs_file: Option<PathBuf>,
@@ -375,6 +377,7 @@ impl State {
             view: None,
             prefs: Prefs::default(),
             phones: Default::default(),
+            computer: Default::default(),
             backup: Default::default(),
             macs: Default::default(),
             prefs_file: None,
@@ -518,6 +521,7 @@ impl State {
         self.restart_outbox();
         self.refresh();
         self.pause_old();
+        self.start_computer();
         self.sweep_strays()
     }
 
@@ -533,7 +537,7 @@ impl State {
         std::thread::spawn(move || engine.stop());
         (self.app, self.launch, self.log, self.faces) = (old.app, old.launch, old.log, old.faces);
         (self.prefs, self.prefs_file, self.user) = (old.prefs, old.prefs_file, old.user);
-        (self.phones, self.backup, self.macs) = (old.phones, old.backup, old.macs);
+        (self.phones, self.backup, self.macs, self.computer) = (old.phones, old.backup, old.macs, old.computer);
         (self.sidebar, self.narrow, self.names, self.inspector) = (old.sidebar, old.narrow, old.names, old.inspector);
         (self.quick_key, self.permission, self.settings) = (old.quick_key, old.permission, old.settings);
         let server = self.macs.server.as_ref().map(|s| s.saved()).unwrap_or_default();
@@ -541,6 +545,7 @@ impl State {
         (self.macs.kept, self.macs.away, self.macs.outbox) = (None, None, Default::default());
         (self.macs.door, self.macs.code, self.macs.fault, self.macs.invitation) = (None, None, None, TextEdit::new(""));
         self.settle_phones();
+        self.start_computer();
         self.sync_menu_bar();
         if let Some(launch) = self.launch {
             launch(self)
@@ -583,6 +588,7 @@ impl State {
     /// The user is back, perhaps from signing in to a tool or from System Settings.
     pub fn back(&mut self) {
         self.look_for_tools();
+        self.check_computer();
         self.check_alerts()
     }
 
@@ -592,6 +598,7 @@ impl State {
         }
         self.bots = bots;
         self.listed = true;
+        self.place_skills();
         self.sync_menu_bar();
         if let Some(Chat::Bot(id)) = &self.open
             && self.bot(id).is_none()
@@ -1323,6 +1330,10 @@ impl State {
     }
 
     pub fn open_settings(&mut self, pane: Pane) {
+        if pane == Pane::Computer {
+            self.load_choices();
+            self.check_computer()
+        }
         self.macs.sure = false;
         (self.settings, self.menu) = (Some(pane), None);
         (self.rule, self.adding) = (None, None);

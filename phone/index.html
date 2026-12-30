@@ -74,13 +74,51 @@ form { flex: none; display: flex; align-items: flex-end; gap: 8px; padding: 8px 
 #text { flex: 1; min-width: 0; min-height: 46px; max-height: 34vh; padding: 11px 16px; border-radius: 23px; border: .5px solid var(--line); background: var(--raised); resize: none; outline-offset: -2px; field-sizing: content; }
 ::placeholder { color: var(--hint); opacity: 1; }
 .send { flex: none; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: var(--base); } .send:disabled { opacity: .3; }
+#screen { background: #000; color: #f2f2f2; }
+#glass { position: absolute; inset: 0; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#shot { display: block; width: 100%; height: 100%; pointer-events: none; }
+#pointer { position: absolute; left: 0; top: 0; width: 24px; pointer-events: none; image-rendering: auto; }
+#pointer.arrow { width: 18px; height: 24px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 24'%3E%3Cpath d='M1 1v19l5-5 3.5 7.5 3-1.4L9 13.7h7z' fill='black' stroke='white' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat; }
+.mark { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px #0006; pointer-events: none; animation: bloom .5s ease-out forwards; }
+.mark.two { box-shadow: 0 0 0 5px #0000, 0 0 0 7px #fff; }
+@keyframes bloom { from { transform: scale(.4); opacity: 1; } to { transform: scale(1.2); opacity: 0; } }
+#strip { position: absolute; right: 2px; top: 8%; bottom: 8%; width: 22px; }
+#strip i { position: absolute; left: 7px; right: 7px; border-radius: 4px; background: #fffb; box-shadow: 0 0 0 1px #0005; }
+#screen .note { position: absolute; top: calc(8px + env(safe-area-inset-top)); left: 50%; translate: -50%; max-width: 90%; border-radius: 12px; background: #1c1c1cee; color: #f2f2f2; padding: 7px 12px; pointer-events: none; }
+#screen .note.bad { color: #ff9a9e; }
+#bar { position: absolute; left: 50%; bottom: calc(10px + env(safe-area-inset-bottom)); translate: -50%; display: flex; gap: 8px; padding: 6px; border-radius: 30px; background: #1c1c1ccc; backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); transition: bottom .2s; }
+#screen.typing #bar { bottom: calc(118px + env(safe-area-inset-bottom)); }
+#bar .round { background: #ffffff14; border: 0; color: #f2f2f2; }
+#bar .round[aria-pressed=true] { background: #f2f2f2; color: #1c1c1c; }
+#keybar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: #1c1c1cf0; }
+#keybar[hidden] { display: none; }
+#typing { flex: 1 1 100%; min-height: 40px; padding: 0 14px; border-radius: 20px; border: 0; background: #2c2c2c; color: #f2f2f2; }
+.key { flex: 1; min-width: 0; min-height: 36px; border-radius: 9px; background: #333; color: #f2f2f2; font-size: 14px; }
+.key[aria-pressed=true] { background: #f2f2f2; color: #1c1c1c; } .key.locked { box-shadow: inset 0 -3px #1680f3; }
+#sheet { position: absolute; inset: auto 0 0 0; max-height: 78%; overflow-y: auto; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); border-radius: 22px 22px 0 0; background: #1c1c1c; color: #f2f2f2; }
+#sheet[hidden] { display: none; }
+#sheet h3 { font-size: 15px; font-weight: 600; margin: 4px 2px 12px; color: #bbb; }
+.row { display: flex; width: 100%; align-items: center; gap: 12px; min-height: 48px; padding: 8px 12px; border-radius: 12px; text-align: left; }
+.row:active, .row[aria-pressed=true] { background: #ffffff18; }
+.wins { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 10px; }
+.win { display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 12px; background: #ffffff0d; text-align: left; font-size: 13px; overflow: hidden; }
+.win[aria-pressed=true] { box-shadow: inset 0 0 0 2px #4a9cf8; }
+.win img.thumb { width: 100%; aspect-ratio: 16 / 10; object-fit: contain; background: #000; border-radius: 8px; }
+.win span { display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.win img.icon { width: 16px; height: 16px; flex: none; }
+#toast { position: absolute; left: 12px; right: 12px; top: calc(52px + env(safe-area-inset-top)); display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 14px; background: #2c2c2cf2; }
+#toast[hidden] { display: none; }
+#pasted { width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 10px 12px; border-radius: 12px; border: 0; background: #2c2c2c; color: #f2f2f2; font: inherit; font-size: 16px; resize: vertical; }
+#toast span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; }
+#toast button { padding: 6px 12px; border-radius: 14px; background: #f2f2f2; color: #1c1c1c; font-weight: 550; font-size: 14px; }
 .hello { flex: 1; display: grid; place-content: center; gap: 10px; padding: 32px; text-align: center; } .hello p { color: var(--muted); max-width: 32ch; }
 </style>
 
 <main class="page" id="hello" hidden><div class="hello"><h1 id="title">Mochis</h1><p id="why" role="status"></p></div></main>
 
 <main class="page" id="home" hidden>
-  <header><h1>Mochis</h1></header>
+  <header><h1>Mochis</h1><button class="round" id="toscreen" aria-label="Your Mac's screen" hidden><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="8.4" rx="1.4"/><path d="M5.6 13.6h4.8M8 11v2.6"/></svg></button></header>
   <div class="note" role="status"></div>
   <div class="scroll" id="chats"></div>
 </main>
@@ -96,6 +134,32 @@ form { flex: none; display: flex; align-items: flex-end; gap: 8px; padding: 8px 
     <textarea id="text" rows="1" aria-label="Message"></textarea>
     <button class="send" id="send"></button>
   </form>
+</main>
+
+<main class="page" id="screen" hidden>
+  <div id="glass" aria-label="Your Mac's screen. Tap to click, hold to right-click, hold and move to drag, drag to scroll, pinch to zoom.">
+    <div id="stage"><img id="shot" alt="" draggable="false"><div id="marks"></div><span id="pointer" class="arrow" hidden></span></div>
+    <div id="strip" hidden><i id="thumb"></i></div>
+  </div>
+  <div class="note" role="status"></div>
+  <div id="toast" hidden><span id="toasted"></span><button type="button" id="copyit">Copy</button></div>
+  <div id="bar">
+    <button class="round" id="unscreen" aria-label="Back"><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 3.5-4.5 4.5 4.5 4.5"/></svg></button>
+    <button class="round" id="towins" aria-label="Windows"><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="2.6" width="8.4" height="6.4" rx="1.2"/><path d="M5.8 11.4v.6q0 1.2 1.2 1.2h6q1.2 0 1.2-1.2V7.2Q14.2 6 13 6h-.8"/></svg></button>
+    <button class="round" id="mouse" aria-label="Mouse mode" aria-pressed="false"><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.6 12.2 8.4 8.6 9l2 4-1.6.8-2-4-2.6 2.4Z"/></svg></button>
+    <button class="round" id="kb" aria-label="Keyboard" aria-pressed="false"><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="4" width="12.4" height="8" rx="1.8"/><path d="M4.4 6.6h.1M7 6.6h.1M9.6 6.6h.1M11.6 6.6h.1M5.6 9.5h4.8"/></svg></button>
+    <button class="round" id="more" aria-label="More"><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3.6 8h.1M8 8h.1M12.4 8h.1"/></svg></button>
+  </div>
+  <div id="keybar" hidden>
+    <input id="typing" autocomplete="off" autocapitalize="off" autocorrect="off" enterkeyhint="send" placeholder="Type on your Mac" aria-label="Type on your Mac">
+    <button class="key mod" type="button" data-mod="cmd" aria-pressed="false">⌘</button><button class="key mod" type="button" data-mod="opt" aria-pressed="false">⌥</button>
+    <button class="key mod" type="button" data-mod="ctrl" aria-pressed="false">⌃</button><button class="key mod" type="button" data-mod="shift" aria-pressed="false">⇧</button>
+    <button class="key" type="button" data-key="escape">esc</button><button class="key" type="button" data-key="tab">tab</button>
+    <button class="key" type="button" data-key="left" aria-label="Left">←</button><button class="key" type="button" data-key="up" aria-label="Up">↑</button>
+    <button class="key" type="button" data-key="down" aria-label="Down">↓</button><button class="key" type="button" data-key="right" aria-label="Right">→</button>
+    <button class="key" type="button" data-key="delete" aria-label="Delete">⌫</button><button class="key" type="button" data-key="return" aria-label="Return">↩</button>
+  </div>
+  <div id="sheet" hidden role="dialog" aria-modal="true"></div>
 </main>
 
 <script>
@@ -244,7 +308,7 @@ function rich(text) {
   return out;
 }
 const say = (text, bad) => document.querySelectorAll('.note').forEach(n => { n.textContent = text; n.className = bad ? 'note bad' : 'note'; });
-const page = name => ['hello', 'home', 'room'].forEach(p => $(p).hidden = p !== name);
+const page = name => ['hello', 'home', 'room', 'screen'].forEach(p => $(p).hidden = p !== name);
 function hello(title, why) { $('title').textContent = title; $('why').textContent = why; page('hello'); }
 
 let all = { chats: [] }, open = null, log = [], shown = '', drafts = {}, picks = {};
@@ -316,7 +380,7 @@ async function follow() {
       if (news.chat) await take(id, news.chat);
       all = { ready: news.ready, chats: (await copy(LIST)).items };
       if (open && open === id) log = (await copy(id)).items;
-      say(''); if (open) room(); else { page('home'); home(); }
+      say(''); if (open) room(); else if ($('screen').hidden) { page('home'); home(); }
     } catch (e) {
       if (mine !== turn) return;
       // The next question is answered at once, so this doesn't say for longer than it's true that the Mac is away.
@@ -327,7 +391,7 @@ async function follow() {
 }
 function trouble(e) {
   if (e instanceof Gone) { me = null; store.set('me', null); forget(); all = { chats: [] }; return hello('Not connected', 'This phone was removed. To add it again, open Settings, Phone in Mochis on your Mac and scan the code.'); }
-  if ($('home').hidden && $('room').hidden) page('home');
+  if ($('home').hidden && $('room').hidden && $('screen').hidden) page('home');
   say(e.message, true);
 }
 $('form').onsubmit = async e => {
@@ -341,8 +405,227 @@ $('form').onsubmit = async e => {
 $('text').oninput = button;
 $('text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); $('form').requestSubmit(); } };
 $('back').onclick = () => history.back();
-onpopstate = () => { if (open) leave(); };
-document.addEventListener('visibilitychange', () => { if (!me || !loro) return; if (document.hidden) { turn++; held?.abort(); } else follow(); });
+onpopstate = () => { if (open) leave(); else if (!$('screen').hidden) unscreen(); };
+document.addEventListener('visibilitychange', () => {
+  if (!me || !loro) return;
+  if (document.hidden) { turn++; held?.abort(); hang(); } else { follow(); canScreen(); connect(); }
+});
+
+/* The Mac's screen, live, when its owner shares it with phones: Alma's screen session (MIT) in this page. The Mac
+   sends sealed JPEG frames over a WebSocket, one after the phone shows the last, and a pulse each second. Taps,
+   drags, scrolls and keys go back as the Mac's own pointer and keyboard. Positions are fractions of the picture. */
+/* Notes on the screen: "connecting" stays until a picture comes; anything else for a few seconds, as pictures
+   come many times a second. */
+function waiting(text) { clearTimeout(live.noteTimer); live.waiting = true; say(text); }
+function note(text, bad, passing = true) { clearTimeout(live.noteTimer); live.waiting = false; say(text, bad); if (text && passing) live.noteTimer = setTimeout(() => say(''), 4000); }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function canScreen() { try { $('toscreen').hidden = !await ask({ do: 'screen-on' }); } catch {} }
+const cat = (...parts) => { const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { all.set(p, at); at += p.length; } return all; };
+function sealBytes(about, header, carried = new Uint8Array(0)) {
+  const head = utf8(JSON.stringify(header)), size = new Uint8Array(4); new DataView(size.buffer).setUint32(0, head.length);
+  const nonce = crypto.getRandomValues(new Uint8Array(24)), [k, n] = setup(unhex(me.key), nonce), hidden = stream(k, n, 1, cat(size, head, carried));
+  return cat(nonce, hidden, tag(stream(k, n, 0, new Uint8Array(32)), utf8(about), hidden));
+}
+function openBytes(about, all) {
+  const hidden = all.subarray(24, -16), [k, n] = setup(unhex(me.key), all.subarray(0, 24)), wanted = tag(stream(k, n, 0, new Uint8Array(32)), utf8(about), hidden);
+  let off = all.length < 44 ? 1 : 0; all.subarray(-16).forEach((v, i) => off |= v ^ wanted[i]); if (off) return null;
+  const plain = stream(k, n, 1, hidden), size = new DataView(plain.buffer).getUint32(0);
+  return [JSON.parse(new TextDecoder().decode(plain.subarray(4, 4 + size))), plain.subarray(4 + size)];
+}
+const live = { ws: null, challenge: '', up: 0, down: 0, w: 0, h: 0, url: '', zoom: 1, panX: 0, panY: 0, mouse: false, px: .5, py: .5, target: 'display', titles: {}, saver: store.get('saver') || false, lastFrame: 0, pulses: 0, autoKeys: false, clip: '' };
+function tell(header) { const w = live.ws; if (w?.readyState === 1 && live.challenge) w.send(sealBytes('screen up ' + live.challenge, { ...header, n: ++live.up })); }
+function viewport() { return { width: Math.round(Math.min(2400, $('glass').clientWidth * devicePixelRatio * Math.max(1, live.zoom))), saver: live.saver }; }
+function connect() {
+  if (live.ws || $('screen').hidden || document.hidden) return;
+  const ws = live.ws = new WebSocket(`ws://${location.host}/screen?who=${encodeURIComponent(me.id)}`);
+  ws.binaryType = 'arraybuffer'; Object.assign(live, { challenge: '', up: 0, down: 0 });
+  ws.onmessage = e => {
+    if (typeof e.data === 'string') { live.challenge = JSON.parse(e.data).challenge; tell({ type: 'hello', ...viewport() }); if (live.mouse) tell({ type: 'mouse_mode', on: true }); return; }
+    const got = openBytes('screen down ' + live.challenge, new Uint8Array(e.data));
+    if (!got || !(got[0].n > live.down)) return ws.close(); live.down = got[0].n; heard(got[0], got[1]);
+  };
+  ws.onclose = () => { if (live.ws !== ws) return; live.ws = null; if (!$('screen').hidden && !document.hidden) { waiting('Reconnecting to your Mac…'); setTimeout(connect, 1500); } };
+}
+function hang() { const w = live.ws; live.ws = null; if (w) { try { tell({ type: 'leave' }); } catch {} w.close(); } }
+function heard(m, carried) {
+  if (m.type === 'frame') {
+    const url = URL.createObjectURL(new Blob([carried], { type: 'image/jpeg' })), img = $('shot');
+    img.onload = () => { URL.revokeObjectURL(live.url); live.url = url; if (img.naturalWidth !== live.w || img.naturalHeight !== live.h) { live.w = img.naturalWidth; live.h = img.naturalHeight; place(); } live.lastFrame = Date.now(); tell({ type: 'frame_ack', seq: m.seq }); if (live.waiting) { live.waiting = false; say(''); } };
+    img.src = url;
+  } else if (m.type === 'pulse') {
+    // A picture that stands still while the Mac still sends: the next goes again.
+    if (live.lastFrame && Date.now() - live.lastFrame > 3000) { live.lastFrame = Date.now(); tell({ type: 'viewport', ...viewport() }); }
+  } else if (m.type === 'status') { live.target = m.target; $('towins').ariaLabel = m.target === 'display' ? 'Windows' : 'Window: ' + (live.titles[m.target.window_id] || ''); }
+  else if (m.type === 'focus') {
+    if (m.editable && $('keybar').hidden) { live.autoKeys = true; keys(true); }
+    else if (!m.editable && live.autoKeys) { live.autoKeys = false; keys(false); }
+    $('typing').placeholder = m.secure ? 'Password field on your Mac' : 'Type on your Mac';
+  } else if (m.type === 'cursor' && m.png) {
+    const p = $('pointer'); p.className = ''; p.style.cssText = `width:${m.width / (m.scale || 1)}px;height:${m.height / (m.scale || 1)}px;background:url(data:image/png;base64,${m.png}) 0 0/100% 100% no-repeat;--hx:${m.hot_x / (m.scale || 1)}px;--hy:${m.hot_y / (m.scale || 1)}px`; drawPointer();
+  } else if (m.type === 'scroll_info') strip(m.scroll);
+  else if (m.type === 'windows') windows(m.windows || []);
+  else if (m.type === 'clipboard') { live.clip = m.text; $('toasted').textContent = 'Copied on your Mac: ' + m.text; $('toast').hidden = false; clearTimeout(live.toastTimer); live.toastTimer = setTimeout(() => $('toast').hidden = true, 6000); }
+  else if (m.type === 'error') { note(m.message, true, !m.final); if (m.final) hang(); }
+}
+// The picture fits the phone, then the pinch's zoom and pan.
+function place() {
+  const g = $('glass'), s = $('stage'); if (!live.w) return;
+  const fit = Math.min(g.clientWidth / live.w, g.clientHeight / live.h), w = live.w * fit * live.zoom, h = live.h * fit * live.zoom;
+  live.panX = w <= g.clientWidth ? (g.clientWidth - w) / 2 : Math.min(0, Math.max(g.clientWidth - w, live.panX));
+  live.panY = h <= g.clientHeight ? (g.clientHeight - h) / 2 : Math.min(0, Math.max(g.clientHeight - h, live.panY));
+  Object.assign(s.style, { width: live.w * fit + 'px', height: live.h * fit + 'px', transform: `translate(${live.panX}px, ${live.panY}px) scale(${live.zoom})` });
+}
+const box = () => $('stage').getBoundingClientRect();
+const clamp = v => Math.min(1, Math.max(0, v));
+const spot = (x, y) => { const r = box(); return { x: clamp((x - r.left) / r.width), y: clamp((y - r.top) / r.height) }; };
+function mark(at, two) { const m = el('span', { className: two ? 'mark two' : 'mark' }); m.style.left = at.x * 100 + '%'; m.style.top = at.y * 100 + '%'; $('marks').append(m); setTimeout(() => m.remove(), 600); }
+function drawPointer() { const p = $('pointer'); p.hidden = !live.mouse; p.style.left = `calc(${live.px * 100}% - var(--hx, 1px))`; p.style.top = `calc(${live.py * 100}% - var(--hy, 1px))`; p.style.scale = 1 / live.zoom; p.style.transformOrigin = 'var(--hx, 1px) var(--hy, 1px)'; }
+function strip(s) {
+  const st = $('strip'); live.scroll = s && typeof s.value === 'number' ? s : null; st.hidden = !live.scroll; if (!live.scroll) return;
+  const seen = Math.max(.08, Math.min(1, s.visible ?? s.proportion ?? .2)), H = st.clientHeight;
+  Object.assign($('thumb').style, { top: s.value * (1 - seen) * H + 'px', height: seen * H + 'px' });
+}
+let infoTimer;
+const askInfo = at => { clearTimeout(infoTimer); infoTimer = setTimeout(() => { live.infoAt = at; tell({ type: 'scroll_info', ...at }); }, 300); };
+$('strip').onpointerdown = e => {
+  e.stopPropagation(); const st = $('strip'), at = live.infoAt; if (!at || !live.scroll) return; st.setPointerCapture(e.pointerId);
+  const to = ev => { const r = st.getBoundingClientRect(); tell({ type: 'scroll_to', ...at, value: clamp((ev.clientY - r.top) / r.height) }); };
+  st.onpointermove = to; st.onpointerup = () => { st.onpointermove = st.onpointerup = null; }; to(e);
+};
+/* Touches. Touch mode: a tap clicks where it lands, holding right-clicks, holding then moving drags, one finger
+   scrolls. Mouse mode: the phone is a trackpad for a pointer drawn over the picture, and taps click where it is.
+   Two fingers pinch to zoom, or scroll in mouse mode; a two-finger tap right-clicks. */
+const fingers = new Map(); let gesture = null, wheel = { dx: 0, dy: 0, busy: false };
+function roll(at) {
+  if (at) wheel.at = at; if (wheel.busy || !wheel.dx && !wheel.dy) return;
+  const { dx, dy } = wheel; Object.assign(wheel, { dx: 0, dy: 0, busy: true }); tell({ type: 'scroll', ...wheel.at, dx: Math.round(dx), dy: Math.round(dy) });
+  setTimeout(() => { wheel.busy = false; roll(); }, 33);
+}
+const scale = () => Math.max(1, live.w / box().width) * 1.4;
+const pointerAt = () => ({ x: live.px, y: live.py });
+let moveQueued = false;
+function movePointer() { if (moveQueued) return; moveQueued = true; requestAnimationFrame(() => { moveQueued = false; tell({ type: 'pointer', action: 'move', ...pointerAt() }); askInfo(pointerAt()); }); }
+$('glass').onpointerdown = e => {
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY }); $('glass').setPointerCapture(e.pointerId);
+  if (fingers.size === 2) {
+    clearTimeout(gesture?.timer); if (gesture?.dragging) tell({ type: 'pointer', action: 'up', ...gesture.at });
+    const [a, b] = [...fingers.values()]; gesture = { two: true, d0: Math.hypot(a.x - b.x, a.y - b.y), z0: live.zoom, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, moved: false, kind: null, start: Date.now() };
+    return;
+  }
+  if (fingers.size > 2) return;
+  const at = live.mouse ? pointerAt() : spot(e.clientX, e.clientY);
+  gesture = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, armed: false, dragging: false, at };
+  gesture.timer = setTimeout(() => { if (gesture && !gesture.moved && !gesture.two) { gesture.armed = true; navigator.vibrate?.(10); } }, 450);
+};
+$('glass').onpointermove = e => {
+  const f = fingers.get(e.pointerId); if (!f || !gesture) return; f.x = e.clientX; f.y = e.clientY;
+  if (gesture.two) {
+    if (fingers.size < 2) return; const [a, b] = [...fingers.values()], d = Math.hypot(a.x - b.x, a.y - b.y), mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (!gesture.kind && Math.abs(d / gesture.d0 - 1) > .12) gesture.kind = 'zoom'; else if (!gesture.kind && Math.hypot(mid.x - gesture.mid.x, mid.y - gesture.mid.y) > 10) gesture.kind = live.mouse ? 'scroll' : 'pan';
+    if (gesture.kind) gesture.moved = true;
+    if (gesture.kind === 'zoom' || gesture.kind === 'pan') {
+      const g = $('glass').getBoundingClientRect(), z = gesture.kind === 'zoom' ? Math.min(5, Math.max(1, gesture.z0 * d / gesture.d0)) : live.zoom;
+      const ox = (mid.x - g.left - live.panX) / live.zoom, oy = (mid.y - g.top - live.panY) / live.zoom;
+      live.panX += (mid.x - gesture.mid.x); live.panY += (mid.y - gesture.mid.y);
+      live.panX -= ox * (z - live.zoom); live.panY -= oy * (z - live.zoom); live.zoom = z; place(); drawPointer();
+    } else if (gesture.kind === 'scroll') { wheel.dx += (mid.x - gesture.mid.x) * scale(); wheel.dy += (mid.y - gesture.mid.y) * scale(); roll(pointerAt()); }
+    gesture.mid = mid; return;
+  }
+  const dx = e.clientX - gesture.lx, dy = e.clientY - gesture.ly; gesture.lx = e.clientX; gesture.ly = e.clientY;
+  if (!gesture.moved && Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > 8) { gesture.moved = true; clearTimeout(gesture.timer); if (gesture.armed) { gesture.dragging = true; tell({ type: 'pointer', action: 'down', ...gesture.at, fresh: true }); } }
+  if (!gesture.moved) return;
+  if (live.mouse) {
+    const r = box(); live.px = clamp(live.px + dx / r.width * 1.5); live.py = clamp(live.py + dy / r.height * 1.5); drawPointer();
+    if (gesture.dragging) tell({ type: 'pointer', action: 'move', ...pointerAt() }); else movePointer();
+  } else if (gesture.dragging) { gesture.at = spot(e.clientX, e.clientY); tell({ type: 'pointer', action: 'move', ...gesture.at }); }
+  else { wheel.dx += dx * scale(); wheel.dy += dy * scale(); roll(gesture.at); }
+};
+$('glass').onpointerup = $('glass').onpointercancel = e => {
+  const had = fingers.delete(e.pointerId); if (!had || !gesture) return;
+  if (gesture.two) {
+    if (fingers.size === 0) { if (!gesture.moved && Date.now() - gesture.start < 400 && e.type === 'pointerup') { const at = live.mouse ? pointerAt() : spot(gesture.mid.x, gesture.mid.y); tell({ type: 'pointer', action: 'right', ...at }); mark(at, true); } if (gesture.kind === 'zoom') tell({ type: 'viewport', ...viewport() }); gesture = null; }
+    return;
+  }
+  clearTimeout(gesture.timer);
+  if (e.type === 'pointerup') {
+    const at = live.mouse ? pointerAt() : gesture.at;
+    if (gesture.dragging) tell({ type: 'pointer', action: 'up', ...at });
+    else if (!gesture.moved && gesture.armed) { tell({ type: 'pointer', action: 'right', ...at }); mark(at, true); }
+    else if (!gesture.moved) { tell({ type: 'pointer', action: 'click', ...at }); mark(at); }
+    else if (!live.mouse) askInfo(gesture.at);
+  } else if (gesture.dragging) tell({ type: 'pointer', action: 'up', ...gesture.at });
+  gesture = null;
+};
+$('glass').oncontextmenu = e => e.preventDefault();
+/* Keys. ⌘ ⌥ ⌃ ⇧ hold for the next key; a second tap locks one. Typing goes over as text, and what the phone
+   changes in the field (its corrections) as deletes and new text. */
+const mods = new Map();
+document.querySelectorAll('.mod').forEach(b => b.onclick = () => {
+  const m = b.dataset.mod, now = mods.get(m); mods.set(m, now === undefined ? 'once' : now === 'once' ? 'lock' : undefined); if (mods.get(m) === undefined) mods.delete(m);
+  b.ariaPressed = String(mods.has(m)); b.classList.toggle('locked', mods.get(m) === 'lock'); $('typing').focus();
+});
+function chord(key) { const held = [...mods.keys()]; for (const [m, how] of mods) if (how === 'once') { mods.delete(m); const b = document.querySelector(`[data-mod=${m}]`); b.ariaPressed = 'false'; } return [...held, key].join('+'); }
+document.querySelectorAll('[data-key]').forEach(b => b.onclick = () => { tell({ type: 'key', key: chord(b.dataset.key) }); $('typing').focus(); });
+let typed = '';
+// Characters as the Mac's Delete takes them: a whole emoji, or a letter with its accent, at a time.
+const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter() : null;
+const chars = s => segmenter ? Array.from(segmenter.segment(s), g => g.segment) : Array.from(s);
+function retype() {
+  const was = chars(typed), now = chars($('typing').value); let same = 0;
+  while (same < was.length && same < now.length && was[same] === now[same]) same++;
+  for (let n = was.length - same; n > 0; n--) tell({ type: 'key', key: 'delete' });
+  const added = now.slice(same).join('');
+  if (added && mods.size) { for (const c of added) tell({ type: 'key', key: chord(c.toLowerCase()) }); $('typing').value = typed = ''; return; }
+  if (added) tell({ type: 'text', text: added });
+  typed = now.join('');
+}
+$('typing').oninput = e => { if (!e.isComposing) retype(); };
+$('typing').addEventListener('compositionend', retype);
+$('typing').onkeydown = e => {
+  if (e.isComposing) return;
+  if (e.key === 'Enter') { e.preventDefault(); tell({ type: 'key', key: chord('return') }); $('typing').value = typed = ''; }
+  else if (e.key === 'Backspace' && !$('typing').value) tell({ type: 'key', key: chord('delete') });
+};
+function keys(on) { $('keybar').hidden = !on; $('kb').ariaPressed = String(on); $('screen').classList.toggle('typing', on); if (on) $('typing').focus(); }
+$('kb').onclick = () => { live.autoKeys = false; keys($('keybar').hidden); };
+$('mouse').onclick = () => { live.mouse = !live.mouse; $('mouse').ariaPressed = String(live.mouse); tell({ type: 'mouse_mode', on: live.mouse }); drawPointer(); };
+/* Sheets: the window to show, and the rest. */
+function sheet(...inside) { const s = $('sheet'); s.replaceChildren(...inside); s.hidden = !inside.length; }
+function windows(list) {
+  const chosen = live.target === 'display' ? null : live.target.window_id, pick = id => { tell({ type: 'focus_window', window_id: id }); sheet(); };
+  for (const w of list) live.titles[w.id] = w.title || w.app;
+  sheet(el('h3', { textContent: 'Show on your phone' }), el('button', { className: 'row', type: 'button', ariaPressed: String(chosen == null), textContent: 'The whole screen', onclick: () => pick(null) }),
+    el('div', { className: 'wins' }, ...list.map(w => el('button', { className: 'win', type: 'button', ariaPressed: String(chosen === w.id), onclick: () => pick(w.id) },
+      w.thumb ? el('img', { className: 'thumb', src: 'data:image/jpeg;base64,' + w.thumb, alt: '' }) : el('span', { className: 'thumb' }),
+      el('span', {}, w.icon && el('img', { className: 'icon', src: 'data:image/png;base64,' + w.icon, alt: '' }), el('b', { textContent: w.app || '' })),
+      el('span', { textContent: w.title || '' })))));
+}
+$('towins').onclick = () => { sheet(el('h3', { textContent: 'Looking for windows…' })); tell({ type: 'windows' }); };
+$('more').onclick = () => sheet(el('h3', { textContent: 'Your Mac' }),
+  el('button', { className: 'row', type: 'button', ariaPressed: String(!live.saver), textContent: 'Automatic quality', onclick: () => { live.saver = false; store.set('saver', false); tell({ type: 'viewport', ...viewport() }); sheet(); } }),
+  el('button', { className: 'row', type: 'button', ariaPressed: String(live.saver), textContent: 'Data Saver', onclick: () => { live.saver = true; store.set('saver', true); tell({ type: 'viewport', ...viewport() }); sheet(); } }),
+  el('button', { className: 'row', type: 'button', textContent: 'Copy to the Mac\'s clipboard', onclick: pasteSheet }),
+  el('button', { className: 'row', type: 'button', textContent: 'Lock the Mac\'s screen', onclick: () => { if (confirm('Lock your Mac\'s screen?')) tell({ type: 'lock' }); sheet(); } }),
+  el('button', { className: 'row', type: 'button', textContent: 'Close', onclick: () => sheet() }));
+/* A page on plain http has no navigator.clipboard, so text is pasted into a field, and copied by selecting it. */
+function pasteSheet() {
+  const box = el('textarea', { id: 'pasted', rows: 4, placeholder: 'Paste here', ariaLabel: 'Text for the Mac\'s clipboard' });
+  sheet(el('h3', { textContent: 'Copy to the Mac\'s clipboard' }), box,
+    el('button', { className: 'row', type: 'button', textContent: 'Copy on the Mac', onclick: () => { if (box.value) { tell({ type: 'clipboard', text: box.value }); note('Copied on your Mac.'); } sheet(); } }),
+    el('button', { className: 'row', type: 'button', textContent: 'Cancel', onclick: () => sheet() }));
+  box.focus();
+}
+function copyText(words) {
+  const box = el('textarea', { value: words, readOnly: true }); box.style.cssText = 'position:fixed;left:-9999px;top:0;font-size:16px';
+  document.body.append(box); box.focus(); box.setSelectionRange(0, words.length);
+  let done = false; try { done = document.execCommand('copy'); } catch {} box.remove(); return done;
+}
+$('copyit').onclick = () => { const done = copyText(live.clip); note(done ? 'Copied.' : 'This browser didn\'t let the page copy.', !done); $('toast').hidden = true; };
+function toScreen() { page('screen'); history.pushState({ screen: 1 }, ''); waiting('Connecting to your Mac…'); live.zoom = 1; place(); connect(); }
+function unscreen() { hang(); sheet(); keys(false); $('toast').hidden = true; page('home'); home(); canScreen(); }
+$('toscreen').onclick = toScreen;
+$('unscreen').onclick = () => history.back();
+addEventListener('resize', () => { place(); drawPointer(); });
 night.onchange = () => { shown = ''; open ? room() : home(); };
 
 async function start() {
@@ -360,7 +643,7 @@ async function start() {
   catch { return hello('Not loaded', 'Part of this page didn\'t load. Check that your Mac is awake, then reload the page. If that doesn\'t help, update this browser. Lockdown Mode can block it too.'); }
   all.chats = (await copy(LIST)).items;
   if (all.chats.length) { page('home'); home(); }
-  follow();
+  follow(); canScreen();
 }
 start();
 </script>

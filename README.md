@@ -21,11 +21,13 @@ There is no account to make and no server of ours. Mochis uses the logins of the
 - The **menu bar** opens any bot. **Point and Chat** (⌥Space) asks a bot about a part of your screen from any app
 - **Voice chat** with any bot, and **dictation**, through the Codex command-line tool
 - **Threads** off any reply, and **search** in one chat (⌘F) or in all of them (⌘K)
+- **Computer use**: bots work in your Mac's apps in the background, without taking your pointer or the window in front
 - Your **phone**: read chats, send messages, and answer questions and requests from its browser
 - **Several Macs**: one runs the bots, and the others show the same chats
 - **Backups** in your iCloud Drive, which another Mac can restore
 - **Notifications** when a bot is done or needs you. Right-click a chat to mute it
 - **Rules** that answer a bot's requests for you: always ask, or never ask
+- **Updates**: a release looks for a newer one each day and asks you before it installs it
 - Approvals, queued messages, attachments, pasted pictures and usage limits
 
 ## Run
@@ -66,6 +68,12 @@ Settings, Permissions has rules that answer requests for you. A path makes a rul
 
 Voice chat and dictation send what you say to OpenAI, over a call that the `codex` command-line tool opens with its own login. A voice chat uses Codex only to listen and speak. The bot you call does the work with its own model. The voices are in a bot's details. To keep dictation away from OpenAI, turn off Settings, General, Dictate with Codex. The Mac's own Dictation then takes it down, as it does without Codex. macOS asks for the microphone the first time.
 
+## Computer use
+
+Settings, Computer Use lets the bots use the apps on the Mac that runs them. A bot reads an app's window through Accessibility and sees a picture of it, then clicks, types, presses keys and scrolls, all in the background: your pointer and the app in front stay yours. macOS asks you once to allow Mochis under Accessibility and Screen Recording.
+
+Bots use these tools without asking each time, so only turn it on if you trust your bots with your apps. They are told to ask in the chat before anything that sends, buys, deletes or posts. The helper that does the work comes from [Alma](https://github.com/yetone/alma) and is built from `helper/` into the app. While it is on, each bot also has the `mochis-computer-use` skill (`skills/`), which tells it how to use the tools. Mochis puts it only in the workspaces the engine made for the bots, and takes it out when you turn computer use off.
+
 ## Phone
 
 Turn on Settings, Phone and scan the code. Your phone's browser then opens a page from this Mac, with no account and no server in between. It is off until you turn it on.
@@ -75,6 +83,7 @@ Turn on Settings, Phone and scan the code. Your phone's browser then opens a pag
 - What the page and the Mac say is sealed with that key (XChaCha20-Poly1305), and a copied request is refused. The page itself comes over plain HTTP, so whoever runs the network could swap it for another. Use it at home or over Tailscale, not in a café.
 - A phone can do what you can do in a chat, so a bot that may change everything on the Mac can be told to from there. It can't change settings, permissions or rules.
 - [Loro](https://loro.dev) keeps the chats in step. This Mac alone writes them. The phone has a copy of the list and of each chat it has shown, so they open at once, and only what changed is sent. The copy holds the newest 40 messages of a chat.
+- **Show and use this Mac's screen**, a second switch there, is off until you turn it on. The phone then shows the screen: a tap clicks, holding right-clicks, dragging scrolls, two fingers zoom, and its keyboard types. This moves the Mac's own pointer and keyboard, so whoever has your phone can use your Mac. It needs the same Accessibility and Screen Recording as computer use, and the pictures are never saved.
 - The copies stay in the phone's browser, unencrypted, until you remove the phone here and it next connects.
 - The Mac has to be awake, with Mochis open. While it is away, a page that is already open still shows its copies, but nothing can be sent and the page can't be loaded again. It can't notify you.
 
@@ -131,7 +140,7 @@ cargo test
 cargo run -- --snap out.png --scene chat --settle --theme light   # --list-scenes shows the rest
 ```
 
-`VERSION=0.1.0 ./release.sh out` packs the app as a release has it, in a disk image and a zip. With a Developer ID and an App Store Connect key it also signs them and has Apple check them.
+`VERSION=0.1.0 ./release.sh out` packs the app as a release has it, in a disk image and a zip. With a Developer ID and an App Store Connect key it also signs them and has Apple check them, and writes `appcast.xml`, the list of updates that [Sparkle](https://sparkle-project.org) reads, signed with the update key named in `sparkle.sh`. That key's private half is only in the release Mac's keychain. Every copy reads the `appcast.xml` of the latest release, and a copy built for your Mac has no updates.
 
 The window is Rust and Rune. It talks to the engine over a loopback address, and starts and stops it. `src/ui` draws, `src/state.rs` holds what is shown, and `src/engine.rs` runs the engine.
 
@@ -161,15 +170,17 @@ Mochis stands on other people's work. Thank you to all of them.
 | [OpenBot](https://github.com/openbot-hub/openbot) by Synthetify Labs | The engine that runs the bots. The app downloads it, and it isn't in this repository | [PolyForm Noncommercial 1.0.0](licenses/OpenBot.md) |
 | [Rune](https://github.com/anomalyco/rune) by Anomaly | Draws the window | MIT |
 | [Bloub](https://github.com/meowsora/bloub) by Jérémy Perret and MeowSora | The flat, plush, sticker and matrix avatars | [MIT](avatars/LICENSE) |
+| [Alma](https://github.com/yetone/alma) by yetone | The computer-use helper in `helper/`, its tools and app playbooks | [MIT](helper/LICENSE-Alma.txt) |
 | [Inter](https://github.com/rsms/inter) by Rasmus Andersson and the Inter Project Authors | The font | [SIL Open Font License](fonts/OFL.txt) |
 | [Loro](https://github.com/loro-dev/loro) by Zixuan Chen and others | Keeps chats in step with the phone | [MIT](phone/loro/LICENSE) |
+| [Sparkle](https://github.com/sparkle-project/Sparkle) | Updates the app. `bundle.sh` downloads it and checks its hash | MIT |
 | [objc2](https://github.com/madsmtm/objc2) and block2 | The menu bar and other parts of macOS | MIT (some parts also Zlib or Apache 2.0) |
 | [RustCrypto](https://github.com/RustCrypto) (chacha20poly1305, sha2) | Encrypts backups and what the phone sends | MIT or Apache 2.0 |
 | [Serde](https://github.com/serde-rs/serde), serde_json, [Chrono](https://github.com/chronotope/chrono), [anyhow](https://github.com/dtolnay/anyhow), [ureq](https://github.com/algesten/ureq), [tungstenite](https://github.com/snapview/tungstenite-rs), [uuid](https://github.com/uuid-rs/uuid), [qrcode](https://github.com/kennytm/qrcode-rust), [libc](https://github.com/rust-lang/libc) | Data, dates, errors, connections and the phone's code | MIT or Apache 2.0 |
 
 `Cargo.lock` lists every other package these bring along.
 
-The mochis are our own drawings. The layout follows [Grok Bot](https://x.ai/bot), but this app isn't made by or connected with xAI, and uses none of its code or pictures. It isn't made by or connected with OpenBot, Anthropic or OpenAI either.
+The mochis are our own drawings. The layout follows [Grok Bot](https://x.ai/bot), but this app isn't made by or connected with xAI, and uses none of its code or pictures. It isn't made by or connected with OpenBot, Alma, Anthropic or OpenAI either.
 
 ## License
 

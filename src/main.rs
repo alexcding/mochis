@@ -6,6 +6,9 @@ mod backup;
 mod browser;
 mod call;
 mod codex;
+mod computer;
+mod screen;
+mod update;
 mod engine;
 mod find;
 mod forms;
@@ -36,6 +39,11 @@ use rune::{App, AppSpec, MenuItem, SharedWindowSpec, Shortcut, Tx, WindowOptions
 use state::{Link, Pane, Panel, State};
 
 fn main() {
+    // The engine starts this program as the bots' tool server for Computer Use.
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == computer::FLAG) {
+        return computer::serve(std::path::Path::new(args.get(2).map_or("".as_ref(), |a| a.as_os_str())));
+    }
     app().run()
 }
 
@@ -204,6 +212,7 @@ fn app() -> App<State> {
                 s.start_backup(paths.backup());
                 s.user = user();
                 mac::install(app_for_bar, picked);
+                update::start();
                 hear_clicks(s.app.clone());
                 set_quick(s);
                 s.sync_menu_bar();
@@ -1479,6 +1488,83 @@ mod tests {
         });
         assert_eq!(window.state.channels.len(), 1);
         assert!(window.state.notice.is_none(), "{:?}", window.state.notice);
+        window.state.engine.stop();
+    }
+
+    /// The bots use an app through the helper. Only a look at Finder, so nothing on the screen changes.
+    #[test]
+    #[ignore = "needs the engine, a signed-in claude, and Accessibility and Screen Recording for whatever runs it"]
+    fn a_bot_looks_at_an_app() {
+        let me = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/bots");
+        assert!(me.is_file() && computer::helper().is_some(), "run cargo build, and helper/build.sh target/helper/mochis-computer-use");
+        // SAFETY: nothing else in this test runs yet. It runs by itself.
+        unsafe { std::env::set_var("MOCHIS_SELF", &me) };
+        let mut window = live_window();
+        window.update(|s, _| s.flip_computer());
+        wait(&mut window, "the helper runs", |s| s.computer.allowed.is_some() || s.computer.fault.is_some());
+        let allowed = window.state.computer.allowed.unwrap_or_else(|| panic!("{:?}", window.state.computer.fault));
+        assert!(allowed.accessibility && allowed.screen, "{allowed:?}");
+        let api = window.state.link.as_ref().unwrap().api.clone();
+        let listed = || api.get::<serde_json::Value>("/v1/mcp-servers").unwrap();
+        let start = std::time::Instant::now();
+        while !listed().to_string().contains(computer::FLAG) {
+            assert!(start.elapsed().as_secs() < 10, "{:?} {}", window.state.computer.fault, listed());
+            window.frame(0.05);
+            std::thread::sleep(std::time::Duration::from_millis(50))
+        }
+        println!("  {}", listed());
+        // The bot has the skill, as the engine sees it, from a folder its command-line tool reads.
+        let bot = window.state.bots[0].id.clone();
+        let skills = || api.post::<serde_json::Value>("/v1/admin/skills/list", serde_json::json!({"agentId": bot})).unwrap();
+        let start = std::time::Instant::now();
+        let skill = loop {
+            let all = skills();
+            let found = all.as_array().or(all["skills"].as_array()).into_iter().flatten().find(|s| s["slug"] == "mochis-computer-use").cloned();
+            if let Some(found) = found {
+                break found;
+            }
+            assert!(start.elapsed().as_secs() < 10, "no skill: {all}");
+            window.frame(0.05);
+            std::thread::sleep(std::time::Duration::from_millis(100))
+        };
+        println!("  {skill}");
+        assert!(skill["problem"].is_null() && skill["enabled"] == true, "{skill}");
+
+        say(&mut window, "Call your get_app_state tool once with bundle com.apple.finder. Then reply with only the app name it reported.".into());
+        let (start, mut asked) = (std::time::Instant::now(), vec![]);
+        loop {
+            let s = &window.state;
+            if s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.item_type == "agentMessage") {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 90, "{:?} {:?}", s.page.messages.iter().rev().take(3).map(|m| (&m.item_type, &m.text)).collect::<Vec<_>>(), s.approvals);
+            if let Some(a) = s.approvals.first() {
+                asked.push(format!("{} {}", a.kind, a.command));
+                let id = a.request_id.clone();
+                window.update(move |s, _| s.decide(id, true));
+            }
+            window.frame(0.05);
+            std::thread::sleep(std::time::Duration::from_millis(50))
+        }
+        let used: Vec<_> = window.state.page.messages.iter().map(|m| format!("{}: {}", m.item_type, m.text.chars().take(120).collect::<String>())).collect();
+        println!("  asked {asked:?}\n  {used:#?}");
+        assert!(window.state.page.messages.last().unwrap().text.contains("Finder"));
+
+        window.update(|s, _| s.flip_computer());
+        let start = std::time::Instant::now();
+        while listed().to_string().contains(computer::FLAG) {
+            assert!(start.elapsed().as_secs() < 10, "the tools stayed");
+            window.frame(0.05);
+            std::thread::sleep(std::time::Duration::from_millis(50))
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let socket = window.state.macs.paths.clone().unwrap_or_else(engine::Paths::new).computer();
+        assert!(!socket.exists(), "the helper stopped");
+        let start = std::time::Instant::now();
+        while skills().to_string().contains("mochis-computer-use") {
+            assert!(start.elapsed().as_secs() < 10, "the skill stayed");
+            std::thread::sleep(std::time::Duration::from_millis(100))
+        }
         window.state.engine.stop();
     }
 }

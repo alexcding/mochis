@@ -64,6 +64,15 @@ impl Paths {
     pub fn log(&self) -> PathBuf {
         self.root.join("engine.log")
     }
+    /// Where the computer-use helper listens.
+    /// Where the engine makes the bots' workspaces.
+    pub fn workspaces(&self) -> PathBuf {
+        self.root.join("agents")
+    }
+
+    pub fn computer(&self) -> PathBuf {
+        self.root.join("computer-use.sock")
+    }
     /// The phones that may use the bots, and their keys.
     pub fn phones(&self) -> PathBuf {
         self.root.join("phones.json")

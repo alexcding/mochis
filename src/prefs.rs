@@ -47,6 +47,10 @@ pub struct Prefs {
     pub rules: Vec<Rule>,
     /// Whether the first bot has been made, so deleting every bot doesn't bring one back.
     pub started: bool,
+    /// Whether the bots may use the apps on this Mac.
+    pub computer_use: bool,
+    /// Whether a phone may see this Mac's screen and use it.
+    pub phone_screen: bool,
 }
 
 impl Prefs {

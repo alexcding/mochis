@@ -69,6 +69,7 @@ icons! {
     HANG_UP = "bots-hang-up" r#"<path d="M2.4 9.6Q2 7.6 4 6.7Q8 5 12 6.7Q14 7.6 13.6 9.6Q13.4 10.8 12.2 10.5L10.8 10.1Q9.9 9.8 9.9 8.9V8.3Q8 7.8 6.1 8.3V8.9Q6.1 9.8 5.2 10.1L3.8 10.5Q2.6 10.8 2.4 9.6Z" fill="currentColor"/>"#;
     MACS = "bots-macs" r#"<path d="M2.6 9.6V4.4Q2.6 3 4 3H10Q11.400 3 11.400 4.400V5M1.600 11.600H6.200" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><rect x="8.200" y="7" width="6" height="6.200" rx="1.300" stroke="currentColor" stroke-width="1.2" fill="none"/>"#;
     CLOUD = "bots-cloud" r#"<path d="M5 12.4H4.6Q2 12.2 2 9.9Q2 7.8 4.1 7.4Q4.5 3.9 8 3.9Q11.2 3.9 11.8 6.9Q14 7.2 14 9.6Q14 12.2 11.4 12.4H11M8 13.2V8.4M6 10.2L8 8.2L10 10.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
+    CURSOR = "bots-cursor" r#"<path d="M4 2.6L12.2 8.4L8.6 9L10.6 13L9 13.8L7 9.8L4.4 12.2Z" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     CHECK = "bots-check" r#"<path d="M3.6 8.4L6.7 11.5L12.6 4.9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     PAUSE = "bots-pause" r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6.7 6V10M9.3 6V10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#;
 }
