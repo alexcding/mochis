@@ -65,7 +65,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("creating", |s| {
         chat(s);
-        s.creating = Some(Making { name: "Scout".into(), look: Look { style: crate::avatar::MOCHI, shape: 1, color: 9 }, shown: true })
+        s.creating = Some(Making { name: "Scout".into(), look: Look { style: crate::avatar::MOCHI, shape: 0, color: 10 }, shown: true })
     }),
     ("mention", |s| {
         panel(s, Panel::Home);
@@ -287,7 +287,7 @@ fn branch() -> Value {
 /// The same face each time, so snapshots can be compared.
 fn set_look(s: &mut State) {
     if let Some(form) = s.bot_form() {
-        form.look = Look { style: crate::avatar::MOCHI, shape: 1, color: 9 }
+        form.look = Look { style: crate::avatar::MOCHI, shape: 0, color: 10 }
     }
 }
 

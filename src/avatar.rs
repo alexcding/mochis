@@ -197,6 +197,12 @@ impl Look {
         Self::shaped(MOCHI, hash as usize % SHAPES.len())
     }
 
+    /// A look for a new bot: any mochi in its usual color, but the plain one in place of the pink one.
+    pub fn any() -> Self {
+        let look = Self::new(&uuid::Uuid::new_v4().to_string());
+        if COLORS[look.color] == "pink" { Self::shaped(MOCHI, 0) } else { look }
+    }
+
     /// A shape in its usual color.
     pub fn shaped(style: usize, shape: usize) -> Self {
         let color = COLORS.iter().position(|c| *c == shapes(style)[shape].1).unwrap_or(0);
@@ -297,6 +303,7 @@ mod tests {
         let look = Look::new("4be1c0a2");
         assert_eq!(look, Look::new("4be1c0a2"));
         assert_eq!(look, Look::shaped(MOCHI, look.shape));
+        assert!((0..200).all(|_| COLORS[Look::any().color] != "pink"));
         assert_eq!(Look::new("bloub:plush:unicorn:red").style, MOCHI);
         assert!(SHAPES.iter().chain(&MOCHIS).all(|(_, color)| COLORS.contains(color)));
     }

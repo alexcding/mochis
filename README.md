@@ -1,4 +1,4 @@
-<p align="center"><img src="avatars/mochi/icon.png" width="140" alt="A smiling white mochi, the app's icon"></p>
+<p align="center"><img src="avatars/mochi/icon.png" width="140" alt="A smiling white mochi that looks up, the app's icon"></p>
 <h1 align="center">Mochis</h1>
 <p align="center">A native Mac app for a team of local AI bots. They run on the command-line tools you already use, such as <code>claude</code> and <code>codex</code>.</p>
 

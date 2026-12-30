@@ -580,7 +580,7 @@ impl State {
         }
         (self.prefs.started, self.first) = (true, true);
         let mut form = self.blank_bot();
-        (form.name, form.look) = (TextEdit::new("Bot"), Look::shaped(crate::avatar::MOCHI, 1));
+        (form.name, form.look) = (TextEdit::new("Bot"), Look::shaped(crate::avatar::MOCHI, 0));
         self.form = Some(form);
         self.create_bot();
         self.first = self.creating.is_some()

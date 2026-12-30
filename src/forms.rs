@@ -208,7 +208,7 @@ impl State {
     pub fn blank_bot(&self) -> BotForm {
         BotForm {
             id: None,
-            look: Look::new(&uuid::Uuid::new_v4().to_string()),
+            look: Look::any(),
             name: focused(),
             title: TextEdit::new(""),
             description: TextEdit::new(""),
