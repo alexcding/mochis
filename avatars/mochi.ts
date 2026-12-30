@@ -117,26 +117,23 @@ const sheet = (faces: boolean) => {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${cells.join("")}</svg>`;
 };
 
-/** The app's icon: a white mochi that leans into a black tile, in the size and place a Mac icon has. It
- * looks up and to the side, so what is farther away on its face is narrower. */
+/** The app's icon: a plain daifuku drawn with a black line, on a white tile in the size and place a Mac icon has. */
 const icon = () => {
-  const ink = "#0b0b0c", y = 91, far = 0.8;
+  const p = ROWS[10][1], ink = "#111113", y = 91;
   // The tile's corners bend slowly, like those of other Mac icons.
   const corner = (n: number) => Array.from({ length: 65 }, (_, i) => {
     const a = (n + i / 64) * Math.PI / 2, bend = (v: number) => Math.sign(v) * Math.abs(v) ** (2 / 5) * 412;
     return `${(512 + bend(Math.cos(a))).toFixed(1)} ${(512 + bend(Math.sin(a))).toFixed(1)}`;
   });
   const tile = `M${[0, 1, 2, 3].flatMap(corner).join("L")}Z`;
-  const face = line(`M62 ${y - 6}v11`, ink, 10) + line(`M${64 + 36 * far} ${y - 6}v11`, ink, 10 * far) + line(`M73 ${y + 8}q${6 * far} 6 ${12 * far} 0`, ink, 3.6);
+  const face = line(`M61 ${y - 5}v9M99 ${y - 5}v9`, ink, 9.5) + line(`M73.5 ${y + 5}q6.5 6.5 13 0`, ink, 4);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs>
-    <linearGradient id="tile" x2="0" y2="1"><stop stop-color="#1d1d1f"/><stop offset="1" stop-color="#000000"/></linearGradient>
-    <linearGradient id="snow" x2="0" y2="1"><stop stop-color="#ffffff"/><stop offset="1" stop-color="#e9e9ec"/></linearGradient>
+    <linearGradient id="tile" x2="0" y2="1"><stop stop-color="#ffffff"/><stop offset="1" stop-color="#f1efec"/></linearGradient>
     <clipPath id="edge"><path d="${tile}"/></clipPath>
     <filter id="drop" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dy="10" stdDeviation="11" flood-opacity=".28"/></filter></defs>
-    <path d="${tile}" fill="url(#tile)" filter="url(#drop)"/>
-    <g clip-path="url(#edge)"><path d="${DOME}" fill="url(#snow)" transform="translate(690 720) rotate(22) scale(9.6) translate(-80 -85)"/>
-    <g transform="translate(520 540) rotate(18) scale(-9.4 9.4) translate(-80 -91)">${face}</g>
-    <path d="${tile}" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="8"/></g></svg>`;
+    <path d="${tile}" fill="url(#tile)" filter="url(#drop)"/><path d="${tile}" fill="none" stroke="#000" stroke-opacity=".1" stroke-width="6" clip-path="url(#edge)"/>
+    <g transform="translate(512 516) scale(5.2) translate(-80 -85)">${soft(DOME, p.body, "#eadccb", { shine: null, edge: false })}
+    <path d="${DOME}" fill="none" stroke="${ink}" stroke-width="6"/>${line("M40 74C44 63 52 55 62 51", ink, 4.6)}${cheeks(y + 12, p.cheeks)}${face}</g></svg>`;
 };
 
 const page = `<!doctype html><body><script type="module">
