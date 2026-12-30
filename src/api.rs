@@ -1,0 +1,177 @@
+//! The engine's loopback API: JSON over HTTP, and a WebSocket for events.
+use crate::types::{Event, parse_event};
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::net::TcpStream;
+use std::time::Duration;
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{ClientRequestBuilder, Message, WebSocket};
+
+/// The newest protocol this app was written for. Older ones drop fields such as a bot's provider.
+const PROTOCOL: u32 = 10;
+
+#[derive(Clone)]
+pub struct Api {
+    base: String,
+    token: String,
+    version: String,
+    capabilities: Vec<String>,
+    agent: ureq::Agent,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Compatibility {
+    app_version: String,
+    capabilities: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Login {
+    session_token: String,
+}
+
+impl Api {
+    pub fn connect(url: &str, secret: &str) -> Result<Self> {
+        let agent = ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                // Loopback only. A system proxy must never see these requests.
+                .proxy(None)
+                .timeout_global(Some(Duration::from_secs(90)))
+                .build(),
+        );
+        let mut api =
+            Self { base: url.trim_end_matches('/').into(), token: String::new(), version: String::new(), capabilities: vec![], agent };
+        let host: Compatibility = api.get("/v1/compatibility")?;
+        api.version = host.app_version;
+        api.capabilities = host.capabilities;
+        // The engine has these too, but leaves them out of the list it gives a client it doesn't know.
+        api.capabilities.extend(["open-providers-v1", "custom-agents-v1", "provider-detection-v1", "provider-use-v1", "prompt-multi-select-v1", "prompt-detail-v1", "agent-tasks-v1", "live-voice-v1", "live-voice-unsent-words-v1", "instance-transfer-v1", "instance-transfer-chunks-v1", "instance-transfer-full-copy-v1", "instance-transfer-large-v1"].map(str::to_owned));
+        let login: Login = api.request("POST", "/v1/auth/login", Some(json!({"username": "owner", "password": secret})))?;
+        api.token = login.session_token;
+        Ok(api)
+    }
+
+    pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.request("GET", path, None)
+    }
+
+    pub fn post<T: DeserializeOwned>(&self, path: &str, body: Value) -> Result<T> {
+        self.request("POST", path, Some(body))
+    }
+
+    /// A request whose answer doesn't matter beyond its success.
+    pub fn send(&self, method: &str, path: &str, body: Option<Value>) -> Result<()> {
+        self.request::<Value>(method, path, body).map(|_| ())
+    }
+
+    pub fn upload<T: DeserializeOwned>(&self, name: &str, mime: &str, bytes: Vec<u8>) -> Result<T> {
+        let path = format!("/v1/attachments?name={}&mime={}", encode(name), encode(mime));
+        self.exchange("POST", &path, "application/octet-stream", bytes)
+    }
+
+    /// A request that may keep the engine busy for a while.
+    pub fn slow_post<T: DeserializeOwned>(&self, path: &str, body: Value, patience: Duration) -> Result<T> {
+        understood(path, &self.answer("POST", path, "application/json", body.to_string().into_bytes(), Some(patience))?)
+    }
+
+    /// A request that is answered with a file.
+    pub fn bytes(&self, path: &str, body: Value) -> Result<Vec<u8>> {
+        self.answer("POST", path, "application/json", body.to_string().into_bytes(), None)
+    }
+
+    pub fn send_bytes(&self, path: &str, bytes: Vec<u8>) -> Result<()> {
+        self.exchange::<Value>("POST", path, "application/octet-stream", bytes).map(|_| ())
+    }
+
+    fn request<T: DeserializeOwned>(&self, method: &str, path: &str, body: Option<Value>) -> Result<T> {
+        self.exchange(method, path, "application/json", body.map(|b| b.to_string().into_bytes()).unwrap_or_default())
+    }
+
+    fn exchange<T: DeserializeOwned>(&self, method: &str, path: &str, mime: &str, body: Vec<u8>) -> Result<T> {
+        understood(path, &self.answer(method, path, mime, body, None)?)
+    }
+
+    fn answer(&self, method: &str, path: &str, mime: &str, body: Vec<u8>, patience: Option<Duration>) -> Result<Vec<u8>> {
+        let mut request = ureq::http::Request::builder().method(method).uri(format!("{}{path}", self.base));
+        if !self.token.is_empty() {
+            request = request.header("Authorization", format!("Bearer {}", self.token));
+        }
+        if !self.version.is_empty() {
+            request = request
+                .header("OpenBot-Protocol-Version", PROTOCOL.to_string())
+                .header("OpenBot-App-Version", &self.version)
+                .header("OpenBot-Capabilities", self.capabilities.join(","));
+        }
+        let mut response = if body.is_empty() && method != "POST" {
+            self.agent.run(request.body(())?)
+        } else {
+            let request = request.header("Content-Type", mime).body(body)?;
+            match patience {
+                Some(_) => self.agent.run(self.agent.configure_request(request).timeout_global(patience).build()),
+                None => self.agent.run(request),
+            }
+        }
+        .context("The engine didn't answer")?;
+        let status = response.status();
+        let bytes = response.body_mut().with_config().limit(64 << 20).read_to_vec()?;
+        if !status.is_success() {
+            let why = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v["error"].as_str().map(str::to_owned));
+            bail!("{}", why.unwrap_or_else(|| format!("The engine refused this ({}).", status.as_u16())));
+        }
+        Ok(bytes)
+    }
+
+    /// Opens a WebSocket on one of the engine's paths.
+    pub fn socket(&self, path: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>> {
+        let uri = format!("{}{path}", self.base.replacen("http", "ws", 1)).parse()?;
+        let request = ClientRequestBuilder::new(uri)
+            .with_sub_protocol("openbot-team-v1")
+            .with_sub_protocol(format!("openbot-token.{}", self.token));
+        Ok(tungstenite::connect(request)?.0)
+    }
+
+    /// Reads events until the connection ends.
+    pub fn events(&self, mut each: impl FnMut(Event)) -> Result<()> {
+        let mut socket = self.socket("/v1/events")?;
+        let scope = json!({"type": "agent-event-scope", "includeConversations": true, "capabilities": self.capabilities});
+        socket.send(Message::text(scope.to_string()))?;
+        loop {
+            match socket.read()? {
+                Message::Text(text) => {
+                    if let Some(event) = parse_event(&text) {
+                        each(event)
+                    }
+                }
+                Message::Close(_) => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn understood<T: DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(if bytes.is_empty() { b"null" } else { bytes }).with_context(|| format!("Unexpected answer from {path}"))
+}
+
+/// Percent-encodes one part of a URL.
+pub fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn encodes_url_parts() {
+        assert_eq!(super::encode("a b/ç.txt"), "a%20b%2F%C3%A7.txt");
+    }
+}

@@ -1,0 +1,144 @@
+<p align="center"><img src="avatars/mochi/icon.png" width="140" alt="A pink sakura mochi, the app's icon"></p>
+<h1 align="center">Mochis</h1>
+<p align="center">A native Mac app for a team of local AI bots. They run on the command-line tools you already use, such as <code>claude</code> and <code>codex</code>.</p>
+
+![A chat with a bot](design/img/chat-light.jpg)
+
+There is no account to make and no server of ours. Mochis uses the logins of the tools on your Mac, and your chats, files and memories stay there. What you ask a bot goes to the company behind its model, as it does when you use the tool yourself.
+
+| | |
+| --- | --- |
+| ![Making a bot](design/img/new-bot-light.jpg) | ![A bot's details](design/img/details-dark.jpg) |
+| ![A thread](design/img/thread-light.jpg) | ![The page on a phone](design/img/phone-page.jpg) |
+
+## What it does
+
+- **Bots** with their own model, thinking level, permissions, files and face: one of 14 mochis in 11 colors, or one of four other styles
+- **Bot to bot messages**, and **groups** that several bots share
+- **Pins** and named **sections** in the sidebar: drag chats and sections around, click a section to fold it, or right-click for more
+- **Questions** answered on a card, with one choice, several, or your own words
+- **Memory**, **routines**, a **library** of each bot's files, and a **browser** you can watch and use
+- The **menu bar** opens any bot. **Point and Chat** (⌥Space) asks a bot about a part of your screen from any app
+- **Voice chat** with any bot, and **dictation**, through the Codex command-line tool
+- **Threads** off any reply, and **search** in one chat (⌘F) or in all of them (⌘K)
+- Your **phone**: read chats, send messages, and answer questions and requests from its browser
+- **Backups** in your iCloud Drive, which another Mac can restore
+- **Notifications** when a bot is done or needs you. Right-click a chat to mute it
+- **Rules** that answer a bot's requests for you: always ask, or never ask
+- Approvals, queued messages, attachments, pasted pictures and usage limits
+
+## Run
+
+Needs macOS 26, Xcode's command-line tools, [rustup](https://rustup.rs), and `claude` or `codex` signed in. There is no ready-made download yet, so you build it yourself:
+
+```sh
+./bundle.sh && open target/Mochis.app
+```
+
+The first start downloads the engine by itself (305 MB, then 705 MB on disk) and makes a first bot, whose greeting uses a little of your plan. The app checks its hash and OpenBot's signature, and gives it a mochi for its icon. Everything is kept in `~/Library/Application Support/Bots`, from before the app had its name; the window's own choices are in `window.json` there.
+
+## Models
+
+Each bot's settings (the gear in its details) have its model and how much it thinks. The list has every model of every tool that is signed in.
+
+The app finds `claude`, `codex`, `grok`, `opencode`, `cursor-agent`, `copilot`, `kimi`, `devin`, `vibe-acp`, `cline`, `hermes` and `pi` by itself, also when you install one or sign in while it runs. Settings, General shows what it found.
+
+Any other tool works if it speaks the [Agent Client Protocol](https://agentclientprotocol.com). Press Add a CLI there, or the last line of a bot's model list, and type the command that starts it, such as `gemini --acp`. A command alone is tried with `--acp` and `acp` too. The app asks it who it is before it adds it, so a wrong command is refused.
+
+Codex keeps a history of every chat, and the ChatGPT app shows it. So chats with bots that use Codex can show up there too.
+
+A tool that a bot uses is looked for again when that bot gets a message. So after you sign back in to it in Terminal, send the bot something.
+
+## Permissions
+
+New bots can change only their own folder. Edits elsewhere ask first, and shell commands can't write elsewhere, apart from temporary folders. This limits what a bot changes. Don't count on it to stop a bot reading other files.
+
+A bot's own settings have its limit. You can give a bot everything on the Mac. Codex can then still ask first. Claude can't, because the engine allows it every tool.
+
+Point and Chat takes a picture only of what you mark, and only when you press its pointing button. macOS asks for Screen Recording the first time.
+
+If another app already has ⌥Space, Settings, General says so, and Point and Chat opens from the menu bar.
+
+Settings, Permissions has rules that answer requests for you. A path makes a rule about a file or folder, and anything else one about a command. A rule that allows a command covers it only on its own: `cargo test` doesn't cover `cargo test && rm -rf x`. A rule to ask beats one to allow, and it reaches wider: `git push` also asks for `git -C there push`, and a path asks for changes to it and for commands that name it or run in it. A bot can still write a command in a way no rule sees through, so don't use rules to stop one. Rules only answer a bot that asks, so they don't hold back a bot that may change everything.
+
+## Voice
+
+Voice chat and dictation send what you say to OpenAI, over a call that the `codex` command-line tool opens with its own login. A voice chat uses Codex only to listen and speak. The bot you call does the work with its own model. The voices are in a bot's details. To keep dictation away from OpenAI, turn off Settings, General, Dictate with Codex. The Mac's own Dictation then takes it down, as it does without Codex. macOS asks for the microphone the first time.
+
+## Phone
+
+Turn on Settings, Phone and scan the code. Your phone's browser then opens a page from this Mac, with no account and no server in between. It is off until you turn it on.
+
+- The phone has to be on the same network. With [Tailscale](https://tailscale.com) on both, it works from anywhere.
+- The code works once, and only while it shows. Each phone gets its own key, and you can remove one at any time.
+- What the page and the Mac say is sealed with that key (XChaCha20-Poly1305), and a copied request is refused. The page itself comes over plain HTTP, so whoever runs the network could swap it for another. Use it at home or over Tailscale, not in a café.
+- A phone can do what you can do in a chat, so a bot that may change everything on the Mac can be told to from there. It can't change settings, permissions or rules.
+- [Loro](https://loro.dev) keeps the chats in step. This Mac alone writes them. The phone has a copy of the list and of each chat it has shown, so they open at once, and only what changed is sent. The copy holds the newest 40 messages of a chat.
+- The copies stay in the phone's browser, unencrypted, until you remove the phone here and it next connects.
+- The Mac has to be awake, with Mochis open. While it is away, a page that is already open still shows its copies, but nothing can be sent and the page can't be loaded again. It can't notify you.
+
+The keys are in `~/Library/Application Support/Bots/phones.json`, which only you can read.
+
+## Backup
+
+Turn on Settings, Backup on the Mac that runs your bots. It then saves a copy to `Bots Backup` in iCloud Drive after something changes, at most once an hour, or when you press Back Up Now. It is off until you turn it on.
+
+- One Mac makes the backups. If you turn it on somewhere else, that Mac takes over and the first one stops. This is a backup, not a sync: chats don't appear on another Mac until you restore one there.
+- A copy holds your bots, chats, groups, memories, routines and the files in their folders. It has no logins, permissions, rules or phone keys, so a restored bot starts with the limits of a new one.
+- Each copy is encrypted on this Mac (XChaCha20-Poly1305). Only the recovery code opens it, so keep that somewhere else too, such as your passwords app.
+- Every copy is a full one. The newest three are kept, and the last one of each of the past seven days with a backup.
+- Restoring adds bots next to the ones that are there. It never replaces any.
+
+The code is in `~/Library/Application Support/Bots/backup.json`, which only you can read.
+
+## Develop
+
+```sh
+cargo run
+cargo test
+cargo run -- --snap out.png --scene chat --settle --theme light   # --list-scenes shows the rest
+```
+
+The window is Rust and Rune. It talks to the engine over a loopback address, and starts and stops it. `src/ui` draws, `src/state.rs` holds what is shown, and `src/engine.rs` runs the engine.
+
+Five tests need more, so they are ignored by default. Give each an empty `BOTS_DATA` folder:
+
+- `tests::live`, `tests::threads_search_and_rules` and `tests::backup_and_restore` drive the window against a real engine and use a little of your Claude plan. Set `BOTS_ENGINE` to a copy of `OpenBot.app`. They never use your Codex account.
+- `tests::a_cli_is_added_and_used` needs the same, and adds a pretend tool, `tests/quill.py`, so it uses no plan.
+- `download` fetches and checks the engine.
+
+With `BOTS_DATA` set, backups go to its `cloud` folder and not to your iCloud Drive. `BOTS_CLOUD` names another folder.
+
+`BOTS_SOUND=<file>.wav cargo run` uses a recording as the microphone, with the speaker off, and prints how a call goes.
+
+The `design` folder is for reference. Open either page in a browser:
+
+- `design/app.html` is the design as a working page, with its sizes and colors at the top of `app.css`. Screens the app doesn't have yet are marked.
+- `design/index.html` shows pictures of every screen in the app.
+
+`src/engine.rs` pins the engine's version and hashes. `avatars/mochi.ts` draws the mochis, and `avatars/render.ts` the other four styles. `phone/loro` has the browser version of the `loro` crate, which has to be the same version: `web/loro_wasm.js` of the npm package `loro-crdt`, put in one file with `bun build --minify --format=esm`, and its `loro_wasm_bg.wasm`, both packed with `gzip -9 -n`.
+
+## Built with
+
+Mochis stands on other people's work. Thank you to all of them.
+
+| Project | What it does here | License |
+| --- | --- | --- |
+| [OpenBot](https://github.com/openbot-hub/openbot) by Synthetify Labs | The engine that runs the bots. The app downloads it, and it isn't in this repository | [PolyForm Noncommercial 1.0.0](licenses/OpenBot.md) |
+| [Rune](https://github.com/anomalyco/rune) by Anomaly | Draws the window | MIT |
+| [Bloub](https://github.com/meowsora/bloub) by Jérémy Perret and MeowSora | The flat, plush, sticker and matrix avatars | [MIT](avatars/LICENSE) |
+| [Inter](https://github.com/rsms/inter) by Rasmus Andersson and the Inter Project Authors | The font | [SIL Open Font License](fonts/OFL.txt) |
+| [Loro](https://github.com/loro-dev/loro) by Zixuan Chen and others | Keeps chats in step with the phone | [MIT](phone/loro/LICENSE) |
+| [objc2](https://github.com/madsmtm/objc2) and block2 | The menu bar and other parts of macOS | MIT (some parts also Zlib or Apache 2.0) |
+| [RustCrypto](https://github.com/RustCrypto) (chacha20poly1305, sha2) | Encrypts backups and what the phone sends | MIT or Apache 2.0 |
+| [Serde](https://github.com/serde-rs/serde), serde_json, [Chrono](https://github.com/chronotope/chrono), [anyhow](https://github.com/dtolnay/anyhow), [ureq](https://github.com/algesten/ureq), [tungstenite](https://github.com/snapview/tungstenite-rs), [uuid](https://github.com/uuid-rs/uuid), [qrcode](https://github.com/kennytm/qrcode-rust), [libc](https://github.com/rust-lang/libc) | Data, dates, errors, connections and the phone's code | MIT or Apache 2.0 |
+
+`Cargo.lock` lists every other package these bring along.
+
+The mochis are our own drawings. The layout follows [Grok Bot](https://x.ai/bot), but this app isn't made by or connected with xAI, and uses none of its code or pictures. It isn't made by or connected with OpenBot, Anthropic or OpenAI either.
+
+## License
+
+Mochis' own code and drawings are under the [MIT License](LICENSE). The parts in the table keep their own licenses.
+
+**The engine is for noncommercial use only**, and Mochis can't run bots without it. To use Mochis in a business, you need a commercial license from [OpenBot](https://github.com/openbot-hub/openbot).

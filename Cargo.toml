@@ -1,0 +1,49 @@
+[package]
+name = "bots"
+description = "A native Mac app for a team of local AI agents, drawn with Rune and run by the OpenBot engine."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+# Headless snapshots and developer diagnostics. The bundled app is built without them.
+default = ["previews"]
+previews = ["rune/devtools"]
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = [
+    "a11y-tree", "aat", "accessibility", "animated", "animated-icons", "autohint", "bmp", "cpu-boot", "css-grid", "desktop-shell", "gif",
+    "icc", "ico", "icons", "jpeg", "layer-effects", "macos-standard-menus", "metal-backend", "metal-wgsl-compiler", "native-file-dialog", "partial-damage", "png",
+    "retained-paint", "svg", "svg-raster", "text-edit", "text-full", "text-selection", "tt-hinting", "uber-shaders", "virtual-list", "webp",
+] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["markdown", "syntax", "extra-widgets", "menu", "shell-layout"] }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSGraphicsContext", "NSImage", "NSMenu", "NSImageRep", "NSMenuItem", "NSResponder", "NSScreen", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage"] }
+block2 = "0.6"
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "objc2-app-kit", "objc2-core-foundation", "WKFrameInfo", "WKNavigation", "WKNavigationDelegate", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKUIDelegate", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSGeometry", "NSObject", "NSString", "NSURL", "NSUserDefaults"] }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+# Loopback HTTP only, so no TLS.
+ureq = { version = "3", default-features = false }
+# For the page on the phone: what it sends is sealed, and its first key is in a picture.
+chacha20poly1305 = "0.10"
+# For backups: the engine names their parts by digest, and the key comes from the recovery code.
+sha2 = "0.10"
+# Keeps chats the same on the phone. The page has the same version, in phone/loro.
+loro = "=1.21.3"
+qrcode = { version = "0.14", default-features = false }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "debuginfo"

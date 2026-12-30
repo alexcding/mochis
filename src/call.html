@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob: mediastream:">
+<audio id="voice" autoplay></audio>
+<script>
+// The sound of a call: the microphone goes to Codex, and its voice comes back. The app does the rest.
+const post = (kind, value) => webkit.messageHandlers.bots.postMessage(JSON.stringify({ kind, value }));
+let peer, mic, sound, meters = [];
+
+const meter = stream => {
+  const node = sound.createAnalyser(), data = new Float32Array(node.fftSize = 512);
+  sound.createMediaStreamSource(stream).connect(node);
+  meters.push(() => { node.getFloatTimeDomainData(data); return Math.sqrt(data.reduce((sum, x) => sum + x * x, 0) / data.length); });
+};
+
+// A recording in place of the microphone, to check a call without one.
+async function recording(base64) {
+  const out = sound.createMediaStreamDestination(), from = sound.createBufferSource();
+  from.buffer = await sound.decodeAudioData(Uint8Array.from(atob(base64), c => c.charCodeAt(0)).buffer);
+  from.connect(out);
+  mic = out.stream;
+  voice.muted = true;
+  return () => from.start();
+}
+
+async function start(silent, base64) {
+  let play;
+  try {
+    sound = new AudioContext();
+    sound.resume();
+    if (base64) play = await recording(base64);
+    else mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (error) {
+    return post('refused', error.name);
+  }
+  try {
+    peer = new RTCPeerConnection();
+    for (const track of mic.getAudioTracks()) peer.addTrack(track, mic);
+    peer.ontrack = ({ track }) => {
+      const stream = new MediaStream([track]);
+      if (!silent) { voice.srcObject = stream; voice.play(); meter(stream); }
+    };
+    peer.onconnectionstatechange = () => { if (['failed', 'closed'].includes(peer.connectionState)) post('lost'); };
+    const events = peer.createDataChannel('oai-events');
+    events.onopen = () => { post('connected', `${sound.state} ${document.visibilityState}`); play?.(); };
+    events.onmessage = ({ data }) => {
+      const { type, turn } = JSON.parse(data);
+      if (type === 'turn.created') post(turn.role === 'user' ? 'hearing' : 'speaking', turn.transcript);
+      else if (type === 'turn.done') post(turn.role === 'user' ? 'heard' : 'spoke', turn.transcript);
+    };
+    meter(mic);
+    await peer.setLocalDescription(await peer.createOffer());
+    post('offer', peer.localDescription.sdp);
+    setInterval(() => post('level', Math.max(...meters.map(level => level()))), 90);
+  } catch (error) {
+    post('lost', String(error.message));
+  }
+}
+const answer = sdp => peer.setRemoteDescription({ type: 'answer', sdp }).catch(error => post('lost', String(error.message)));
+const mute = off => mic?.getAudioTracks().forEach(track => { track.enabled = !off; });
+post('ready');
+</script>

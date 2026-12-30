@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Mochis app design</title>
+<meta name="claude:search" content="A gallery of the current screens of Mochis, a Mac app for a team of local AI bots with a messenger-style layout. Scroll through first start, chats, making bots and groups, details, settings and dark mode, and press a screen to see it full size. White page with a wide black opening. Also: UI review, screenshots, app mock-up, design showcase.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101113);--ink:light-dark(#121316,#f1f1ef);--soft:light-dark(#5b5d63,#a5a7ad);--band:light-dark(#1c1c1c,#25262a);--line:light-dark(#dcdcda,#2f3136)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,60px) max(5vw,16px)}.in{max-width:1240px;margin:auto}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(34px,5vw,52px);line-height:1.05;font-weight:700}h2{font-size:clamp(26px,3.4vw,36px);line-height:1.1}h3{font-size:18px}
+header{background:var(--band);color:#fff;padding-bottom:0!important}header p{max-width:62ch;margin:14px 0 30px;font-size:17px}
+header .win{margin-bottom:-90px}header+main section:first-child{padding-top:140px}
+.win{position:relative;display:block;width:100%;padding:0;border:0;background:none;cursor:zoom-in;border-radius:1.1%/1.6%;overflow:hidden;box-shadow:0 0 0 1px #0002,0 14px 40px #0003}
+.win img{display:block;width:100%;height:auto}.win:focus-visible,dialog button:focus-visible{outline:3px solid #fe6a10;outline-offset:3px}
+.win:not(.bare)::before{content:"";position:absolute;left:1.54%;top:1.97%;width:5.77%;aspect-ratio:60/14;background:radial-gradient(circle at 50% 50%,#ff5f57 0 48%,#0000 52%) 0 0/21.8% 100% no-repeat,radial-gradient(circle,#febc2e 0 48%,#0000 52%) 50% 0/21.8% 100% no-repeat,radial-gradient(circle,#28c840 0 48%,#0000 52%) 100% 0/21.8% 100% no-repeat}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:34px 28px;margin-top:26px}
+figure{margin:0}figcaption{margin-top:14px}figcaption p{color:var(--soft);max-width:60ch}
+@media(max-width:620px){.grid{grid-template-columns:minmax(0,1fr)}header .win{margin-bottom:-40px}header+main section:first-child{padding-top:80px}}
+.moods{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:20px;margin-top:24px;text-align:center}
+.moods .face{margin:0 auto 14px}
+.face { position: relative; display: block; flex: none; width: var(--s); height: var(--s); rotate: -18deg; }
+.face.front { rotate: 0deg; } .face.front i { left: 50%; top: calc(50% + var(--low) - var(--up) * .1); rotate: 0deg; }
+.face::before {
+  content: ""; position: absolute; inset: -19%;
+  background: url(../avatars/flat/body.webp) var(--x) var(--y) / 1400% 1200%;
+  transform-origin: 50% 85%; animation: breathe 3.8s ease-in-out var(--late) infinite;
+}
+.face i { position: absolute; top: calc(50% + var(--low) - var(--up) * .41 * var(--aside, 1)); left: calc(50% + var(--ex) * 2.85 * var(--aside, 1)); width: 32%; height: 25%; translate: -50% -50%; rotate: -6deg; animation: glance 7.6s var(--late) infinite; }
+.face i::before, .face i::after { content: ""; position: absolute; left: 0; width: 32%; height: 100%; border-radius: 9em; background: var(--eye); animation: blink 7.6s var(--late) infinite; }
+.face i::after { left: 69%; }
+.face.work i { animation: read 3.2s infinite; } .face.think i { animation: ponder 5.6s infinite; } .face.listen::before { animation: lean 4.8s infinite; } .face.speak::before { animation: lean 2.6s infinite; }
+@keyframes breathe { 50% { transform: scale(1.012, .985); } }
+@keyframes blink { 0%, 23.4%, 25.6%, 76.6%, 79.4%, to { transform: none; } 24.3%, 77.8% { transform: scale(1.3, .2); } }
+@keyframes glance { 0%, 12%, 43%, 63%, 93%, to { translate: -50% -50%; } 19%, 34% { translate: -41% -53%; } 68%, 81% { translate: -59% -53%; } }
+@keyframes read { 0%, 8%, 44%, 52%, 89%, to { left: calc(50% - var(--ex) * 1.5); top: calc(50% + var(--low) + var(--up) * .2); } 16%, 24% { left: 50%; top: calc(50% + var(--low) + var(--up) * .2); } 32%, 38% { left: calc(50% + var(--ex) * 1.5); top: calc(50% + var(--low) + var(--up) * .2); } 59%, 68% { left: 50%; top: calc(50% + var(--low) + var(--up) * .32); } 75%, 81% { left: calc(50% + var(--ex) * 1.5); top: calc(50% + var(--low) + var(--up) * .32); } }
+@keyframes ponder { 0%, 31%, 80%, to { left: calc(50% - var(--ex) * 1.6); top: calc(50% + var(--low) - var(--up) * .36); } 39%, 67% { left: calc(50% + var(--ex) * 1.6); top: calc(50% + var(--low) - var(--up) * .3); } }
+@keyframes lean { 0%, to { transform: rotate(-3deg) scale(1.03); } 50% { transform: rotate(-6deg) scale(1.06); } }
+@media(prefers-reduced-motion:reduce){.face::before,.face i,.face i::before,.face i::after{animation:none}}
+.dark{background:#0b0c0e;color:#f1f1ef}.dark figcaption p{color:#a5a7ad}.dark .win{box-shadow:0 0 0 1px #fff2}
+ul{margin:16px 0 0;padding-left:20px;max-width:70ch}li{margin:6px 0}a{color:inherit}
+dialog{border:0;padding:0;background:none;max-width:min(96vw,1700px)}dialog::backdrop{background:#000c}dialog img{display:block;max-width:100%;max-height:88vh;border-radius:10px}
+dialog button{position:fixed;right:16px;top:16px;min-width:72px;height:44px;border:0;border-radius:22px;background:#fff;color:#111;font:500 16px Figtree,system-ui}
+</style></head><body>
+<header class="band"><div class="in"><h1>Mochis, as it looks now</h1><p>A messenger for your own AI bots, measured against the Grok Bot app for Mac. These are the app's real screens, drawn with sample chats. Press one to see it full size.</p><div id="hero"></div></div></header>
+<main id="main"></main>
+<section class="band"><div class="in"><h2>Where it stands</h2><ul>
+<li>These screens are built, and the new layout has been run with real bots: approvals, limits, a pick-several question, the browser, a routine and a group. Dictation, voice chat with a real microphone, and marking part of the screen have not been tried yet, because they need permission on the Mac.</li>
+<li>Layout, sizes and behavior follow Grok Bot's own window and a recording of it in use. The text is set in Inter, because Grok Bot's own font is private.</li>
+<li>In the details, the grey box under Computer is where the bot's live browser picture goes. Sample data has none.</li>
+<li>Left out: anything tied to a cloud account, such as connected apps, meetings, payments and credits.</li>
+<li>Layout and flows follow <a href="https://x.ai/news/designing-grok-bot">Grok Bot's design</a>. The mochis are the app's own, the four other styles of faces are by <a href="https://github.com/meowsora/bloub">Bloub</a>, the font is <a href="https://github.com/rsms/inter">Inter</a>, the engine is <a href="https://github.com/openbot-hub/openbot">OpenBot</a>, and the interface is drawn with <a href="https://github.com/anomalyco/rune">Rune</a>.</li>
+</ul></div></section>
+<dialog id="big"><img id="bigimg" alt=""><button id="shut">Close</button></dialog>
+<script>
+{
+const G=[
+["First start",[["download-light","It starts by itself","The engine downloads in the normal window, once. There is no welcome screen and nothing to press."],["chat-light","Then a first bot says hello","It makes one bot and opens its chat. This picture shows a fuller list, with sample chats."]]],
+["The + button and right-click",[["new-bot-light","Create new Bot","The + button only makes bots. Name it, then pick a mochi and a color. Four other styles are there too."],["menu-light","Right-click a bot","Pin it, move it to a section, mark it as unread, copy its ID, hide it or delete it."],["section-menu-light","Right-click a section","Rename, move, delete or create sections. Bots and groups can also be dragged into them."],["no-bots-light","When every bot is gone","Sections stay and say where to drop bots."]]],
+["Chats",[["new-chat-light","A new bot's chat","Starter ideas fill the message box for you to finish."],["waiting-light","When a bot needs you","Approvals, questions and browser hand-overs are cards in the chat, and the list says “Needs your answer”."],["group-light","A group","Each bot is named beside its bubbles. Type @ to choose who answers."],["unread-light","What's new","A line marks where you left off. Bubbles in a row join up."],["pinned-light","Pinned chats and the bot's color","Up to three large faces a row. Your messages can take the bot's color instead of black."],["compact-light","Faces only","The narrow sidebar, on ⌘B."],["thread-light","A thread","Reply beside the chat. The bot knows what was said up to there, and the chat goes on without it."],["find-light","Find in a chat","⌘F steps through the messages that match, older ones too."]]],
+["Questions",[["question-light","One choice","Press a letter, or type something else. You can also just keep chatting."],["pick-any-light","Several choices","Tick what fits, then continue. This one is the first of two questions."],["answered-light","After you answer","The card shrinks to the question and your pick, in the bot's color. Names you mention show their face."],["pick-any-dark","The same card in dark",""]]],
+["Voice",[["call-light","Voice chat","Codex listens and speaks, and the bot does the work. Captions can be turned off."],["dictation-light","Dictation","Words appear as you speak. The cross takes them back out."]]],
+["Sidebar and mentions",[["folded-light","Sections","Drag chats and sections around, click a name to fold it, and rename it in place."],["mention-light","Type @","Pick a bot or one of this bot's routines."],["user-menu-light","Your name","Limits, settings and shortcuts."],["creating-light","While a bot is made","It shows up in the list right away."]]],
+["Point and Chat",[["quick-light","⌥Space, from any app","Pick a bot, mark a part of your screen and ask. The answer shows in the same panel. The menu bar opens it too, and lists your bots."]]],
+["New groups",[["new-group-light","New Group Chat","Add bots, then send the first message. The group is named after them unless you type a name."]]],
+["Details and settings",[["details-light","Activity","What it's for, its routines and its screen. Press the name to change it."],["memory-light","Library","Its files, with search and stars, and what it remembers."],["permissions-light","Permissions","Rules that answer a bot for you: always ask, or never ask."],["bot-settings-light","Bot settings","Look, model, how much it thinks, and what it may change on your Mac."],["settings-light","App settings","The tools it found on this Mac, their limits, and a way to add another."],["jump-light","Search","⌘K finds bots, groups and actions."],["jump-messages-light","Search every chat","⌘K also finds messages, in chats and threads."]]],
+["Your phone",[["phone-light","Settings, Phone","Scan the code once. There is no account, and you can remove a phone at any time."],["backup-light","Settings, Backup","One Mac saves an encrypted copy to iCloud Drive. Another can restore it with the code."],["phone-page","In the phone's browser","Your chats, with requests and questions to answer on the way."]]],
+["Dark",[["chat-dark","Chat",""],["details-dark","Details",""],["group-details-dark","Group details","Its bots, who leads, and what the group is for."]]]];
+const win=(f,t)=>f=="quick-light"?`<button class="win bare" data-f="${f}" aria-label="${t}, full size"><img src="img/${f}.jpg" alt="${t}" width="880" height="330"></button>`:`<button class="win" data-f="${f}" aria-label="${t}, full size"><img src="img/${f}.jpg" alt="${t}" width="1800" height="1315"></button>`;
+hero.innerHTML=win("chat-light","A chat with a bot");
+const sec=([t,list])=>`<section class="band${t=="Dark"?" dark":""}"><div class="in"><h2>${t}</h2><div class="grid">${list.map(([f,n,d])=>`<figure>${win(f,n)}<figcaption><h3>${n}</h3>${d?`<p>${d}</p>`:""}</figcaption></figure>`).join("")}</div></div></section>`;
+const mood=[["","At rest"],["think","Thinking"],["work","Working"],["speak","Answering"],["listen","Waiting for you"]].map(([f,n],i)=>`<div><span class="face ${f}" style="--s:88px;--x:${7/13*100}%;--y:${7/11*100}%;--aside:.45;--ex:6.2%;--low:0%;--up:27.6%;--eye:#fff;--late:-${i}s"><i></i></span><h3>${n}</h3></div>`).join("");
+const faces=`<section class="band"><div class="in"><h2>The face shows what a bot is doing</h2><div class="moods">${mood}</div></div></section>`;
+const mochis=`<section class="band"><div class="in"><h2>Fourteen mochis in eleven colors</h2><div style="overflow:hidden;aspect-ratio:14/11"><img src="../avatars/mochi/idle.webp" alt="Every mochi in every color" width="2240" height="1920" style="width:100%;height:auto;display:block"></div></div></section>`;
+main.innerHTML=sec(G[0])+mochis+faces+G.slice(1).map(sec).join("");
+document.addEventListener("click",e=>{const b=e.target.closest(".win");if(b){bigimg.src=b.querySelector("img").src;bigimg.alt=b.querySelector("img").alt;big.showModal()}else if(e.target===big||e.target===shut)big.close()});
+}
+</script></body></html>

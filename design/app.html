@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mochis app design</title>
+<meta name="claude:search" content="A working HTML design of Mochis, a Mac app for chatting with local AI bots. Pick a screen in the top row, or use the window itself: open chats, answer question cards, make a bot, right-click, drag bots to pins and sections, search, and change settings. White and light gray with colorful bot faces, plus a dark theme. A chat app mock-up, prototype and UI reference.">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="strip">
+  <nav id="screens" aria-label="Screens"></nav>
+  <button id="theme" type="button">Dark</button>
+</header>
+<main class="stage">
+  <div class="win" id="win">
+    <aside class="side" id="side" aria-label="Bots"></aside>
+    <section class="chat" id="chat" aria-label="Chat"></section>
+    <aside class="info" id="info" aria-label="Details"></aside>
+    <div id="layer"></div>
+  </div>
+  <div id="desk"></div>
+</main>
+<footer class="note">Sample bots and chats. Faces from <a href="https://github.com/meowsora/bloub">Bloub</a> by Jérémy Perret and MeowSora, MIT License. Text in <a href="https://github.com/rsms/inter">Inter</a>, SIL Open Font License.</footer>
+<script src="app.js"></script>
+</body>
+</html>
