@@ -258,20 +258,25 @@ pub fn choices(k: &Kit, look: Look, small: bool) -> El {
 
 /// The page of looks in a bot's settings.
 pub fn looks(k: &Kit, look: Look) -> El {
-    let credit = Button::new("Avatars by Bloub")
-        .variant(ButtonVariant::GhostFaint)
-        .control_size(ControlSize::Mini)
-        .on_press(|s: &mut State, tx: &mut rune::Tx| open_link(s, BLOUB, tx));
     col()
         .key("looks")
         .w_full()
         .gap(10.0)
         .items_center()
-        // A mochi can be taller than its place.
-        .child(row().pt(if look.is_mochi() { 14.0 } else { 0.0 }).child(still(look, 84.0, k.dark, Still::Front)))
+        // A mochi can be taller than its place. The others have the room too, so nothing moves when the
+        // style changes.
+        .child(row().pt(14.0).child(still(look, 84.0, k.dark, Still::Front)))
         .child(styles(k, look))
         .child(choices(k, look, true))
-        .children((!look.is_mochi()).then(|| credit.build(k).key("credit")))
+}
+
+/// Who drew the looks that aren't ours. It is the last thing on the page, where it moves nothing.
+pub fn credit(k: &Kit, look: Look) -> Option<El> {
+    let credit = Button::new("Avatars by Bloub")
+        .variant(ButtonVariant::GhostFaint)
+        .control_size(ControlSize::Mini)
+        .on_press(|s: &mut State, tx: &mut rune::Tx| open_link(s, BLOUB, tx));
+    (!look.is_mochi()).then(|| row().w_full().justify_center().child(credit.build(k).key("credit")))
 }
 
 fn channel(s: &State, k: &Kit, form: &ChannelForm, window: f32, layer: &mut Vec<El>) -> Dialog {

@@ -1,5 +1,5 @@
 //! The details of the open chat: who it is, its screen, routines and memory, and its settings.
-use super::sheets::{looks, pick};
+use super::sheets::{credit, looks, pick};
 use super::theme::{self, title};
 use super::{ADD, COG, PAUSE, PENCIL, RELOAD, avatar, bar, card, bare, inside, label, round, sidebar, time};
 use crate::browser;
@@ -437,6 +437,7 @@ fn settings(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                         .key("delete-bot"),
                 ),
         )
+        .children(credit(k, form.look))
 }
 
 /// One routine: what it does, when, and what can be done with it.

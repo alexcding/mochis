@@ -549,6 +549,22 @@ mod tests {
     }
 
     #[test]
+    fn nothing_moves_when_an_avatar_is_picked() {
+        for (scene, below) in [("bot-settings", "duplicate"), ("new-bot", "color-gray")] {
+            let mut window = window(scene, true);
+            let mut before = None;
+            for key in ["style-mochi", "style-flat", "color-red", "style-matrix", "color-gray", "style-sticker", "style-plush", "style-mochi"] {
+                window.click(key);
+                window.frame(0.5);
+                let all = window.elements();
+                let places = ["style-mochi", "style-matrix", "color-ink", "color-gray", below]
+                    .map(|key| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect);
+                assert_eq!(*before.get_or_insert(places), places, "{key} in {scene}");
+            }
+        }
+    }
+
+    #[test]
     fn the_buttons_answer_an_approval() {
         let mut window = window("waiting", true);
         window.click("decline");

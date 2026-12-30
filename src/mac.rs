@@ -1,6 +1,6 @@
 //! The parts of the Mac that Rune doesn't cover: the menu bar item with the bots' faces, dictation,
 //! and where the pointer is.
-use crate::avatar::{Look, MOCHI};
+use crate::avatar::Look;
 use crate::state::State;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
@@ -143,10 +143,10 @@ fn face(look: Look) -> Option<Retained<NSImage>> {
     Some(NSImage::initWithCGImage_size(NSImage::alloc(), &part, NSSize::new(18.0, 18.0)))
 }
 
-/// Gives an app a mochi for its icon, the way Finder's Get Info does. The app's own files stay as
+/// Gives an app the same icon as this one, the way Finder's Get Info does. The app's own files stay as
 /// they are, since macOS doesn't start one whose signed files have changed.
 pub fn dress(app: &Path) -> bool {
-    let picture = Look::shaped(MOCHI, 1).still(90.0, false).and_then(|(png, _)| image(&png));
+    let picture = image(include_bytes!("../avatars/mochi/icon.png"));
     let file = NSString::from_str(&app.to_string_lossy());
     picture.is_some_and(|picture| NSWorkspace::sharedWorkspace().setIcon_forFile_options(Some(&picture), &file, NSWorkspaceIconCreationOptions::empty()))
 }

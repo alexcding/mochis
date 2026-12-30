@@ -55,9 +55,9 @@ const soft = (shape: string, color: string, under: string, { inner = "", lift = 
     edge ? `<path d="${shape}" fill="none" stroke="${under}" stroke-width="3"/>` : ""}</g>`;
 };
 const cheeks = (y: number, color: string, aside = 36) => [80 - aside, 80 + aside].map((x) => `<ellipse cx="${x}" cy="${y}" rx="8" ry="5" fill="${color}" opacity=".75"/>`).join("");
+/** Specks, only a few of them and never on the face. */
 const seeds = (at: number[][], color: string, r = 2.2, opacity = 1) =>
   `<g fill="${color}" opacity="${opacity}">${at.map(([x, y]) => `<ellipse cx="${x}" cy="${y}" rx="${r}" ry="${r * 0.7}" transform="rotate(${(x * 7 + y * 3) % 180} ${x} ${y})"/>`).join("")}</g>`;
-const SPECKS = [[40, 70], [58, 48], [74, 62], [96, 46], [112, 64], [126, 84], [30, 96], [132, 106], [62, 122], [98, 124], [84, 42], [48, 112], [116, 116], [104, 78], [24, 110]];
 const fill = (d: string, color: string) => `<path d="${d}" fill="${color}"/>`;
 const line = (d: string, color: string, width: number) => `<path d="${d}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/>`;
 
@@ -69,16 +69,16 @@ const KINDS: [string, number, (p: Paint, color: string) => string][] = [
     [0, 72, 144, 216, 288].map((r) => `<ellipse cx="100" cy="38" rx="6.4" ry="9" fill="#fff0f4" stroke="#f2b3c6" stroke-width="1.2" transform="rotate(${r} 100 46)"/>`).join("") +
     `<circle cx="100" cy="46" r="4" fill="#f2789c"/>` + cheeks(94, p.cheeks)],
   ["yomogi", 101, (p, color) =>
-    soft(WIDE, p.body, p.under, { inner: seeds(SPECKS, color === "ink" ? p.tint : p.strong, 2.6, 0.55), shine: [52, 68] }) +
+    soft(WIDE, p.body, p.under, { inner: seeds([[98, 66], [118, 75], [30, 93]], color === "ink" ? p.tint : p.strong, 2.6, 0.55), shine: [52, 68] }) +
     fill("M80 52C80 36 90 24 108 22C108 40 98 50 80 52Z", "#5a9a4c") + fill("M80 52C78 40 68 32 54 32C56 46 66 53 80 52Z", "#74b362") + cheeks(111, p.cheeks)],
   ["kinako", 100, (p, color) =>
-    soft(DOME, p.body, p.under, { inner: fill("M10 20H150V74C140 66 134 84 122 78C112 72 106 90 92 82C82 76 74 90 62 82C50 74 42 88 32 78C24 72 18 80 10 76Z", color === "gray" ? "#f3e6d4" : p.tint) + seeds(SPECKS, p.strong, 2.2, 0.6) }) + cheeks(110, p.cheeks)],
-  ["goma", 97, (p, color) => soft(TALL, p.body, p.under, { inner: seeds([...SPECKS, [70, 34], [90, 56], [54, 76]], color === "ink" ? "#f1e8da" : "#3a3640", 2.4, 0.8), shine: [50, 60] }) + cheeks(108, p.cheeks)],
+    soft(DOME, p.body, p.under, { inner: fill("M10 20H150V74C140 66 134 84 122 78C112 72 106 90 92 82C82 76 74 90 62 82C50 74 42 88 32 78C24 72 18 80 10 76Z", color === "gray" ? "#f3e6d4" : p.tint) + seeds([[76, 49], [96, 56], [114, 62]], p.strong, 2.4, 0.6) }) + cheeks(110, p.cheeks)],
+  ["goma", 97, (p, color) => soft(TALL, p.body, p.under, { inner: seeds([[74, 40], [96, 48], [78, 64], [113, 66], [126, 90], [33, 92], [60, 123], [101, 122]], color === "ink" ? "#f1e8da" : "#3a3640", 2.4, 0.8), shine: [50, 60] }) + cheeks(108, p.cheeks)],
   ["ichigo", 102, (p) =>
-    fill("M80 12C98 8 112 20 108 38C105 54 92 64 80 66C68 64 55 54 52 38C48 20 62 8 80 12Z", "#ee4a55") + seeds([[66, 28], [80, 24], [94, 28], [60, 40], [74, 38], [88, 38], [100, 40]], "#ffd9a0", 2.3) +
+    fill("M80 12C98 8 112 20 108 38C105 54 92 64 80 66C68 64 55 54 52 38C48 20 62 8 80 12Z", "#ee4a55") + seeds([[66, 29], [94, 29], [80, 36], [61, 43], [99, 43]], "#ffd9a0", 2.3) +
     fill("M80 16C70 16 62 12 60 5C68 4 75 6 80 11C85 6 92 4 100 5C98 12 90 16 80 16Z", "#5b9f4d") + soft(WIDE, p.body, p.under, { shine: [52, 72] }) + cheeks(112, p.cheeks)],
   ["onigiri", 78, (p, color) =>
-    soft(RICE, p.body, p.under, { inner: fill("M54 98H106V150H54Z", "#2f3d37") + fill("M54 98H106V103H54Z", "#46584f") + seeds([[40, 112], [122, 114], [66, 46], [92, 42], [84, 58], [32, 124], [128, 124], [58, 62], [102, 62]], color === "gray" ? "#d9d0c0" : p.tint, 3.4, 0.7), shine: [62, 52] }) + cheeks(86, p.cheeks, 33)],
+    soft(RICE, p.body, p.under, { inner: fill("M54 98H106V150H54Z", "#2f3d37") + fill("M54 98H106V103H54Z", "#46584f") + seeds([[90, 44], [36, 114], [125, 116]], color === "gray" ? "#d9d0c0" : p.tint, 3.4, 0.7), shine: [62, 52] }) + cheeks(86, p.cheeks, 33)],
   ["kiri", 92, (p) =>
     `<path d="M50 44C46 22 62 12 80 14C100 10 116 24 110 44Z" fill="${p.tint}" stroke="${p.under}" stroke-width="3"/>` +
     soft(SQUARE, p.body, p.under, { inner: fill("M10 20H150V58C140 68 130 56 118 61C104 67 94 54 80 60C66 66 56 54 42 61C30 66 20 58 10 60Z", "#dc9145") + fill("M10 20H150V45C138 54 128 44 116 48C102 53 92 42 78 47C64 52 54 42 42 48C30 53 20 45 10 47Z", "#b96a26"), shine: null }) + cheeks(103, p.cheeks)],
@@ -94,7 +94,7 @@ const KINDS: [string, number, (p: Paint, color: string) => string][] = [
     soft("M80 50C112 50 130 64 130 82C130 100 110 108 80 108C50 108 30 100 30 82C30 64 48 50 80 50Z", p.body, p.under, { lift: 6, shine: [52, 64] }) + cheeks(91, p.cheeks, 32)],
   ["ramune", 90, (p, color) =>
     soft(DOME, p.body, p.under, { inner: fill("M6 116C22 104 32 118 46 112C60 106 70 122 84 114C98 106 110 120 124 112C138 106 146 114 156 110V160H6Z", color === "gray" ? "#dff1ff" : p.tint) +
-      [[112, 58, 5], [122, 74, 3], [98, 50, 3], [36, 84, 3]].map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${color === "gray" ? "#dcebf6" : "#fff"}" opacity=".7"/>`).join("") }) + cheeks(100, p.cheeks)],
+      [[112, 58, 5], [122, 73, 3]].map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${color === "gray" ? "#dcebf6" : "#fff"}" opacity=".7"/>`).join("") }) + cheeks(100, p.cheeks)],
   ["mitarashi", 103, (p, color) =>
     soft(DOME, "#fff0d6", "#e2c493", { inner: fill("M6 20H154V84C146 98 138 90 134 82C130 74 122 76 120 86C118 100 106 100 104 86C102 74 94 70 86 70C76 70 70 72 66 80C62 92 50 92 48 82C46 74 38 76 36 88C34 104 20 102 18 90L6 84Z", color === "gray" ? "#ffffff" : p.strong) + line("M50 50C62 42 80 41 92 44", color === "gray" ? "#eadfd2" : p.body, 7), shine: null }) + cheeks(113, "#f39c78")],
   ["imo", 97, (p, color) =>
@@ -117,9 +117,9 @@ const sheet = (faces: boolean) => {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${cells.join("")}</svg>`;
 };
 
-/** The app's icon: the pink sakura on a tile, in the sizes and place a Mac icon has. */
+/** The app's icon: the plain daifuku, so large that it runs off a tile of the size and place a Mac icon has. */
 const icon = () => {
-  const [, y, draw] = KINDS[1], pink = ROWS[9][1];
+  const white = ROWS[10][1], y = 91;
   // The tile's corners bend slowly, like those of other Mac icons.
   const corner = (n: number) => Array.from({ length: 65 }, (_, i) => {
     const a = (n + i / 64) * Math.PI / 2, bend = (v: number) => Math.sign(v) * Math.abs(v) ** (2 / 5) * 412;
@@ -127,11 +127,11 @@ const icon = () => {
   });
   const tile = `M${[0, 1, 2, 3].flatMap(corner).join("L")}Z`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs>
-    <linearGradient id="tile" x2="0" y2="1"><stop stop-color="#fffaf3"/><stop offset="1" stop-color="#ffd3e2"/></linearGradient>
-    <filter id="drop" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dy="10" stdDeviation="11" flood-opacity=".28"/></filter>
-    <filter id="floor" x="-50%" y="-200%" width="200%" height="500%"><feGaussianBlur stdDeviation="14"/></filter></defs>
-    <path d="${tile}" fill="url(#tile)" filter="url(#drop)"/><ellipse cx="512" cy="735" rx="235" ry="22" fill="#c2527f" opacity=".38" filter="url(#floor)"/>
-    <g transform="translate(512 520) scale(4.35) translate(-80 -82)">${draw(pink, "pink")}${face("sakura", y, pink)}</g></svg>`;
+    <linearGradient id="tile" x2="0" y2="1"><stop stop-color="#ff9dbb"/><stop offset="1" stop-color="#f9668f"/></linearGradient>
+    <clipPath id="edge"><path d="${tile}"/></clipPath>
+    <filter id="drop" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dy="10" stdDeviation="11" flood-opacity=".28"/></filter></defs>
+    <path d="${tile}" fill="url(#tile)" filter="url(#drop)"/>
+    <g clip-path="url(#edge)"><g transform="translate(512 236) scale(7.6) translate(-80 -36)">${soft(DOME, white.body, white.under, { shine: [50, 60] })}${cheeks(y + 11, white.cheeks)}${face("daifuku", y, white)}</g></g></svg>`;
 };
 
 const page = `<!doctype html><body><script type="module">
