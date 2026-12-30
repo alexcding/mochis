@@ -117,28 +117,26 @@ const sheet = (faces: boolean) => {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${cells.join("")}</svg>`;
 };
 
-/** The app's icon: a plain mochi that is the whole tile, in the size and place a Mac icon has. It looks up
- * and to the side, so what is farther away on its face is narrower. */
+/** The app's icon: a white mochi that leans into a black tile, in the size and place a Mac icon has. It
+ * looks up and to the side, so what is farther away on its face is narrower. */
 const icon = () => {
-  const p = ROWS[10][1], y = 91, far = 0.8;
+  const ink = "#0b0b0c", y = 91, far = 0.8;
   // The tile's corners bend slowly, like those of other Mac icons.
   const corner = (n: number) => Array.from({ length: 65 }, (_, i) => {
     const a = (n + i / 64) * Math.PI / 2, bend = (v: number) => Math.sign(v) * Math.abs(v) ** (2 / 5) * 412;
     return `${(512 + bend(Math.cos(a))).toFixed(1)} ${(512 + bend(Math.sin(a))).toFixed(1)}`;
   });
   const tile = `M${[0, 1, 2, 3].flatMap(corner).join("L")}Z`;
-  const eye = (x: number, width: number) => line(`M${x} ${y - 6}v11`, p.eyes, width);
-  const cheek = (x: number, rx: number) => `<ellipse cx="${x}" cy="${y + 13}" rx="${rx}" ry="5" fill="${p.cheeks}" opacity=".75"/>`;
-  const look = eye(62, 10) + eye(64 + 36 * far, 10 * far) + line(`M73 ${y + 8}q${6 * far} 6 ${12 * far} 0`, p.eyes, 3.6) + cheek(47, 8) + cheek(62 + 50 * far, 8 * far * far);
+  const face = line(`M62 ${y - 6}v11`, ink, 10) + line(`M${64 + 36 * far} ${y - 6}v11`, ink, 10 * far) + line(`M73 ${y + 8}q${6 * far} 6 ${12 * far} 0`, ink, 3.6);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs>
-    <linearGradient id="tile" x2="0" y2="1"><stop stop-color="${p.body}"/><stop offset="1" stop-color="#fbefe2"/></linearGradient>
+    <linearGradient id="tile" x2="0" y2="1"><stop stop-color="#1d1d1f"/><stop offset="1" stop-color="#000000"/></linearGradient>
+    <linearGradient id="snow" x2="0" y2="1"><stop stop-color="#ffffff"/><stop offset="1" stop-color="#e9e9ec"/></linearGradient>
     <clipPath id="edge"><path d="${tile}"/></clipPath>
     <filter id="drop" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dy="10" stdDeviation="11" flood-opacity=".28"/></filter></defs>
     <path d="${tile}" fill="url(#tile)" filter="url(#drop)"/>
-    <g clip-path="url(#edge)"><path d="M100 812Q512 962 924 812V924H100Z" fill="${p.under}"/>
-    <g transform="translate(600 470) rotate(-20) scale(9.6) translate(-80 -91)">${look}</g>
-    <ellipse cx="230" cy="240" rx="92" ry="46" transform="rotate(-34 230 240)" fill="#fff" opacity=".85"/>
-    <path d="${tile}" fill="none" stroke="${p.under}" stroke-width="14"/></g></svg>`;
+    <g clip-path="url(#edge)"><path d="${DOME}" fill="url(#snow)" transform="translate(690 720) rotate(22) scale(9.6) translate(-80 -85)"/>
+    <g transform="translate(520 540) rotate(18) scale(-9.4 9.4) translate(-80 -91)">${face}</g>
+    <path d="${tile}" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="8"/></g></svg>`;
 };
 
 const page = `<!doctype html><body><script type="module">
