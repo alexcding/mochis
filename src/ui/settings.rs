@@ -294,8 +294,8 @@ fn macs(s: &State, k: &Kit) -> El {
             crate::engine::Phase::Ready if s.macs.away.is_none() => (format!("Connected to {there}"), "Your bots run there, and use the browser, files and tools of that Mac"),
             _ => (format!("Looking for {there}"), "Your bots run there. It has to be awake, with Mochis open."),
         };
-        let leave = Button::new("Disconnect").disabled(s.is_moving()).on_press(|s: &mut State| s.set_gateway(None)).build(k).key("leave-gateway");
-        let files = s.macs.shared.fault.clone().unwrap_or_else(|| format!("The folder of every bot, kept the same here and on {there}. What you change here changes there. Files over 100 MB stay there."));
+        let leave = Button::new(if s.macs.sure { "Disconnect Anyway" } else { "Disconnect" }).disabled(s.is_moving()).on_press(State::disconnect).build(k).key("leave-gateway");
+        let files = s.macs.shared.fault.clone().or_else(|| s.macs.shared.short.clone()).unwrap_or_else(|| format!("The folder of every bot, kept the same here and on {there}. What you change here changes there. Files over 100 MB stay there."));
         let root = s.macs.places.root.clone();
         let show = move |s: &mut State, tx: &mut rune::Tx| {
             if let Err(e) = tx.open_path(&root) {

@@ -290,13 +290,10 @@ fn stay(app: &rune::AppHandle<State>, gateway: &macs::Gateway, kept: &Arc<keep::
             }
         })
     });
-    // How often in a row it said that it doesn't know this Mac. Quitting can look the same, once.
-    let mut unknown = 0;
     let codex = engine::find("codex", &engine::search_path()).is_some();
     while on() {
         match gateway.connect() {
             Ok((door, api)) => {
-                unknown = 0;
                 let (link, door, still) = (Link::new(api.clone(), app.clone()), Arc::new(door), on.clone());
                 let held = door.clone();
                 app.update(move |s, tx| {
@@ -329,8 +326,7 @@ fn stay(app: &rune::AppHandle<State>, gateway: &macs::Gateway, kept: &Arc<keep::
                 door.shut()
             }
             Err(e) => {
-                unknown = if e.is::<macs::Unknown>() { unknown + 1 } else { 0 };
-                let (still, removed) = (on.clone(), unknown >= 3);
+                let (still, removed) = (on.clone(), e.is::<macs::Unknown>());
                 app.update(move |s, tx| {
                     if still() {
                         if removed {
@@ -1002,6 +998,11 @@ mod tests {
             s.show(chat)
         });
         wait(&mut other, "the copy shows", |s| s.bots.len() == 1 && !s.page.messages.is_empty());
+        // Whatever else was asked for has its answer by then.
+        for _ in 0..20 {
+            other.frame(0.05);
+            std::thread::sleep(std::time::Duration::from_millis(20))
+        }
         assert_eq!(other.state.page.messages.last().unwrap().id, last);
         assert!(!other.state.ready() && other.state.notice.is_none(), "{:?}", other.state.notice);
         for words in ["Say only: apple.", "Say only: pear."] {
@@ -1065,9 +1066,35 @@ mod tests {
         let large: Vec<u8> = (0..5_000_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
         std::fs::write(folder.join("large.bin"), &large).unwrap();
         std::fs::write(folder.join("plan.txt"), "Thursday").unwrap();
+        let routine = serde_json::json!({
+            "name": "Daily", "instruction": "Say hello.", "active": true, "timezone": "UTC", "schedule": {"kind": "daily", "time": "04:00"},
+        });
+        let of = format!("/v1/agents/{}/routines", one.state.bots[0].id);
+        one.state.link.as_ref().unwrap().api.post::<serde_json::Value>(&of, routine).unwrap();
+        let bot = &one.state.bots[0].id;
+        let once = serde_json::json!({
+            "owner": {"kind": "agent", "id": bot}, "name": "Once", "instruction": "Say hello.", "active": true, "timezone": "UTC",
+            "schedule": {"kind": "once", "date": "2099-01-01", "time": "04:00"},
+        });
+        one.state.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/routines-once/create", once).unwrap();
+        let mut group = serde_json::json!({"type": "save", "draft": {"name": "Team", "title": "", "instructions": "", "members": [{"agentId": bot}], "leadAgentId": bot}});
+        state::address(&mut group, "team-to-move");
+        let api = &one.state.link.as_ref().unwrap().api;
+        api.post::<serde_json::Value>(state::COMMANDS, group).unwrap();
+        let weekly = serde_json::json!({
+            "channelId": "team-to-move", "name": "Weekly", "instruction": "Say hello.", "active": true, "timezone": "UTC", "schedule": {"kind": "weekly", "weekday": 1, "time": "04:00"},
+        });
+        api.post::<serde_json::Value>("/v1/channels/routines/create", weekly).unwrap();
+        // The database says which routines run, also while the engine doesn't.
+        let running = |root: &std::path::Path| {
+            let found = std::process::Command::new("/usr/bin/sqlite3").arg(root.join("data/openbot.db")).arg("select (select count(*) from projection_agent_routines where active = 1) || ' ' || (select count(*) from projection_channel_routines where active = 1)").output().unwrap();
+            String::from_utf8_lossy(&found.stdout).trim().to_owned()
+        };
+        assert_eq!(running(&root), "2 1");
         one.update(|s, _| {
             let id = s.bots[0].id.clone();
             s.pin(&id);
+            s.prefs.rules = vec![rules::Rule { ask: true, words: "git push".into(), bot: id, ..Default::default() }];
             s.open_settings(Pane::Macs)
         });
         one.frame(0.016);
@@ -1075,7 +1102,8 @@ mod tests {
         one.frame(0.016);
         let code = one.state.macs.code.clone().expect("a code to copy");
 
-        prefs::Prefs { started: true, ..Default::default() }.write(&second.join("window.json")).unwrap();
+        let allow = rules::Rule { words: "git".into(), ..Default::default() };
+        prefs::Prefs { started: true, rules: vec![allow], ..Default::default() }.write(&second.join("window.json")).unwrap();
         // SAFETY: the threads that go on from here only wait.
         unsafe {
             std::env::set_var("BOTS_DATA", &second);
@@ -1137,6 +1165,11 @@ mod tests {
         assert_eq!(two.state.macs.macs.len(), 1, "the old gateway is one of its Macs");
         let new = two.state.bots[0].clone();
         assert_eq!((&new.name, &new.model, &two.state.prefs.pinned), (&old.name, &old.model, &vec![new.id.clone()]));
+        assert_eq!(two.state.prefs.rules, [rules::Rule { ask: true, words: "git push".into(), bot: new.id.clone(), ..Default::default() }]);
+        assert_eq!(one.state.prefs.rules[0].bot, old.id, "its own bots keep their rules");
+        assert_eq!(running(&root), "0 0", "the old bots start nothing by themselves");
+        assert_eq!(running(&second), "2 1");
+        assert_eq!((two.state.channels.len(), two.state.channels[0].members[0].agent_id.as_str()), (1, new.id.as_str()));
         let moved = std::path::PathBuf::from(&new.workspace_path);
         assert!(moved.starts_with(&second) && std::fs::read(moved.join("large.bin")).unwrap() == large);
         assert_eq!(std::fs::read_to_string(moved.join("plan.txt")).unwrap(), "Friday", "the last edit came along");
@@ -1159,6 +1192,9 @@ mod tests {
         let last = one.state.bots[0].clone();
         assert!(last.id != old.id && one.state.prefs.pinned == [last.id.clone()], "{:?}", one.state.prefs.pinned);
         assert_eq!(std::fs::read_to_string(std::path::Path::new(&last.workspace_path).join("plan.txt")).unwrap(), "Friday");
+        assert_eq!((one.state.macs.macs.len(), one.state.prefs.rules.len(), &one.state.prefs.rules[0].bot), (1, 1, &last.id));
+        assert_eq!((running(&root).as_str(), one.state.channels.len()), ("2 1", 1));
+        assert!(one.state.macs.server.as_ref().unwrap().saved().strays.is_empty());
         two.state.engine.stop();
         one.state.engine.stop()
     }

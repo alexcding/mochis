@@ -8,6 +8,7 @@ use crate::backup::{self, Back};
 use crate::engine::{self, Engine, Paths, Phase};
 use crate::macs::{self, Gateway, Server};
 use crate::prefs::Prefs;
+use crate::rules::Rule;
 use crate::shared;
 use crate::state::State;
 use crate::types::{Bot, Channel, Status};
@@ -68,6 +69,11 @@ pub struct Moved {
     /// The old and new folder of every bot.
     folders: Vec<(String, String)>,
     notes: Vec<String>,
+    /// The standing answers of the old gateway, and its home folder. Only the new one needs them.
+    #[serde(skip)]
+    rules: Vec<Rule>,
+    #[serde(skip)]
+    home: String,
 }
 
 /// This Mac's own engine, for as long as the move goes on.
@@ -158,6 +164,9 @@ fn run(o: &Order, on: &AtomicBool, tell: &dyn Fn(Step)) -> Result<Moved> {
     still()?;
     tell(step("Starting the engine on this Mac"));
     let own = Own::start(o)?;
+    if let Err(e) = o.server.pause_old(&own.api) {
+        eprintln!("Couldn't pause the routines yet. {e:#}")
+    }
     let (_door, theirs) = o.gateway.connect()?;
     check_tools(&own.api, &theirs.get::<Vec<Bot>>("/v1/agents")?)?;
 
@@ -210,14 +219,23 @@ fn run(o: &Order, on: &AtomicBool, tell: &dyn Fn(Step)) -> Result<Moved> {
         still()?;
         tell(step("Switching"));
         let names: Vec<_> = groups.iter().map(|g| (g.id.clone(), g.name.clone())).collect();
-        let moved = Moved { ids: backup::ids(&names, &back), folders, notes: back.notes.clone() };
-        o.server.offer(|invitation, joined| hold.switch(invitation, &moved, joined))?;
+        let mut notes = back.notes.clone();
+        let left = shared::left_out(&o.paths.shared());
+        if !left.is_empty() {
+            let more = if left.len() > 5 { format!(" and {} more", left.len() - 5) } else { String::new() };
+            notes.push(format!("Some things never sync, such as hidden files, links and node_modules. These went to the Trash with the old folders in ~/Mochis: {}{more}.", left[..left.len().min(5)].join(", ")))
+        }
+        let mut moved = Moved { ids: backup::ids(&names, &back), folders, notes, rules: hold.rules.clone(), home: hold.home.clone() };
+        // Nothing after this may fail, as what came would be deleted.
+        if !o.server.offer(&came, |invitation, joined| hold.switch(invitation, &moved, joined))? {
+            moved.notes.push("That couldn't be saved yet. Make room on the disk, and keep Mochis open until then.".into())
+        }
         Ok(moved)
     };
     finish().inspect_err(|_| {
         tell(step("Undoing"));
         if let Ok(left) = sweep(&own.api, &came) {
-            o.server.set_strays(left).ok();
+            o.server.swept(&came, &left).ok();
         }
     })
 }
@@ -238,8 +256,46 @@ fn rename(prefs: &mut Prefs, moved: &Moved) {
     }
 }
 
+fn rename_rule(rule: &mut Rule, moved: &Moved) {
+    if let Some((_, new)) = moved.ids.iter().find(|(old, _)| *old == rule.bot) {
+        rule.bot.clone_from(new)
+    }
+    for text in [Some(&mut rule.words), rule.only_in.as_mut()].into_iter().flatten() {
+        for (old, new) in moved.folders.iter().filter(|(old, _)| !old.is_empty()) {
+            *text = text.replace(old, new)
+        }
+    }
+}
+
+/// The standing answers on a Mac that takes over: those of the old gateway, as they are about the same bots.
+/// Of its own it keeps what has to be asked, and what is only about bots it had before. Those that are `gone`
+/// are older versions of what came, whose rules came too.
+fn join_rules(mine: &[Rule], moved: &Moved, gone: &[String]) -> Vec<Rule> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut all: Vec<Rule> = moved.rules.clone();
+    for rule in &mut all {
+        rename_rule(rule, moved);
+        if !moved.home.is_empty() && moved.home != home {
+            for text in [Some(&mut rule.words), rule.only_in.as_mut()].into_iter().flatten() {
+                *text = if *text == moved.home { home.clone() } else { text.replace(&format!("{}/", moved.home), &format!("{home}/")) }
+            }
+        }
+    }
+    let came = |id: &String| moved.ids.iter().any(|(old, new)| old == id || new == id);
+    for rule in mine.iter().filter(|r| !gone.contains(&r.bot)) {
+        let mut rule = rule.clone();
+        let own = rule.ask || !rule.bot.is_empty() && !came(&rule.bot);
+        rename_rule(&mut rule, moved);
+        if own && !all.contains(&rule) {
+            all.push(rule)
+        }
+    }
+    all
+}
+
 impl State {
-    /// Keeps this window's choices for bots that have other ids now.
+    /// Keeps this window's choices for bots that have other ids now. The rules stay as they are: on a Mac that
+    /// uses a gateway they do nothing, and its own bots need them if it ever goes back to those.
     pub fn rename_chats(&mut self, moved: &Moved) {
         rename(&mut self.prefs, moved);
         // The user has bots, so none has to be made for them.
@@ -309,10 +365,25 @@ impl State {
 
     fn took_over(&mut self, moved: Moved) {
         let there = self.their_mac();
+        let gone = self.macs.server.as_ref().map(|s| s.saved().strays).unwrap_or_default();
+        self.prefs.rules = join_rules(&self.prefs.rules, &moved, &gone);
         self.rename_chats(&moved);
         self.become_gateway();
-        let first = format!("This Mac is the gateway now, and {there} uses its bots. Turn on phones and backups here, and add any other Macs again.");
+        let first = format!("This Mac is the gateway now, and {there} uses its bots. Your rules came along. Turn on phones and backups here, and add any other Macs again.");
         self.notice = Some([first].into_iter().chain(moved.notes).collect::<Vec<_>>().join(" "))
+    }
+
+    /// Bots that moved away and run here again start nothing by themselves.
+    pub fn pause_old(&mut self) {
+        let Some(server) = self.macs.server.clone().filter(|s| self.is_gateway() && s.saved().waits_to_pause()) else { return };
+        self.ask(
+            move |api| server.pause_old(api),
+            |s, answer, _| {
+                if let Err(e) = answer {
+                    s.notice = Some(format!("Couldn't pause every routine. Another Mac runs these bots too, so pause them yourself. {e:#}"))
+                }
+            },
+        )
     }
 
     /// Deletes what an earlier move left here: bots that are newer elsewhere, or that never got to work.
@@ -321,7 +392,7 @@ impl State {
         let ids = server.saved().strays;
         if !ids.is_empty() {
             self.ask(
-                move |api| server.set_strays(sweep(api, &ids)?),
+                move |api| server.swept(&ids, &sweep(api, &ids)?),
                 |_, answer, _| {
                     if let Err(e) = answer {
                         eprintln!("Couldn't delete the old bots. {e:#}")
@@ -342,11 +413,28 @@ mod tests {
         let of = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
         let mut prefs = Prefs { pinned: of(&["a", "x"]), muted: of(&["g"]), starred: of(&["/old/ada/plan.md", "/old/adam/plan.md"]), ..Default::default() };
         prefs.sections = vec![Section { name: "Work".into(), chats: of(&["g", "a"]), closed: true }];
-        let moved = Moved { ids: vec![("a".into(), "b".into()), ("g".into(), "h".into())], folders: vec![("/old/ada".into(), "/new/1".into())], notes: vec![] };
+        let moved = Moved { ids: vec![("a".into(), "b".into()), ("g".into(), "h".into())], folders: vec![("/old/ada".into(), "/new/1".into())], ..Default::default() };
         rename(&mut prefs, &moved);
         assert_eq!((prefs.pinned, prefs.muted), (of(&["b", "x"]), of(&["h"])));
         assert_eq!(prefs.starred, of(&["/new/1/plan.md", "/old/adam/plan.md"]));
         assert!(prefs.sections[0].chats == of(&["h", "b"]) && prefs.sections[0].closed)
+    }
+
+    #[test]
+    fn rules_come_along_and_never_get_weaker() {
+        let rule = |ask, words: &str, bot: &str| Rule { ask, words: words.into(), bot: bot.into(), ..Default::default() };
+        let moved = Moved {
+            ids: vec![("a".into(), "b".into())],
+            folders: vec![("/Users/old/Bots/a".into(), "/new/b".into())],
+            rules: vec![rule(true, "git push", ""), rule(false, "/Users/old/Bots/a/run.sh", "a"), rule(true, "/Users/old/Taxes", "")],
+            home: "/Users/old".into(),
+            ..Default::default()
+        };
+        // This Mac allowed more, to every bot and to this one before. It also asked about something.
+        let mine = [rule(true, "make", "older"), rule(false, "git", ""), rule(false, "rm", "a"), rule(true, "sudo", ""), rule(false, "ls", "own"), rule(true, "git push", "")];
+        let home = std::env::var("HOME").unwrap();
+        let all = [rule(true, "git push", ""), rule(false, "/new/b/run.sh", "b"), rule(true, &format!("{home}/Taxes"), ""), rule(true, "sudo", ""), rule(false, "ls", "own")];
+        assert_eq!(join_rules(&mine, &moved, &["older".into()]), all)
     }
 
     #[test]

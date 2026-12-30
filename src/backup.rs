@@ -523,7 +523,7 @@ impl State {
         // A clock that was set back must not stop the backups.
         let past = |at: Option<DateTime<Utc>>, minutes| at.is_none_or(|at| at > now || (now - at).num_minutes() >= minutes);
         let b = &self.backup;
-        self.is_gateway() && b.saved.on && b.changed && b.busy.is_none() && self.link.is_some() && !self.bots.is_empty() && past(b.saved.last, EVERY) && past(b.tried, AGAIN)
+        self.is_gateway() && !self.is_moving() && b.saved.on && b.changed && b.busy.is_none() && self.link.is_some() && !self.bots.is_empty() && past(b.saved.last, EVERY) && past(b.tried, AGAIN)
     }
 
     fn save_backup(&mut self) {
@@ -581,7 +581,7 @@ impl State {
     }
 
     pub fn back_up(&mut self) {
-        if !self.is_gateway() || self.backup.busy.is_some() || !self.backup.saved.on || self.bots.is_empty() || self.link.is_none() {
+        if !self.is_gateway() || self.is_moving() || self.backup.busy.is_some() || !self.backup.saved.on || self.bots.is_empty() || self.link.is_none() {
             return;
         }
         let b = &mut self.backup;
@@ -664,7 +664,7 @@ impl State {
 
     pub fn restore_backup(&mut self) {
         let Some(copy) = self.backup.copies.iter().find(|c| Some(&c.file) == self.backup.picked.as_ref()).cloned() else { return };
-        if !self.is_gateway() || self.backup.busy.is_some() || self.link.is_none() {
+        if !self.is_gateway() || self.is_moving() || self.backup.busy.is_some() || self.link.is_none() {
             return;
         }
         let typed = self.asks_code(&copy);

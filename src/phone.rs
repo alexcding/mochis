@@ -549,6 +549,9 @@ impl State {
                         COMMANDS.into()
                     }
                 };
+                if self.is_moving() {
+                    bail!("The bots are moving to another Mac. Try again once that is done.")
+                }
                 Ok(Next::Post(self.engine_api()?, path, body))
             }
             "stop" => {

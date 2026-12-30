@@ -243,8 +243,11 @@ impl State {
         self.load_level(id)
     }
 
-    /// Reads what a bot may do into its open settings.
-    fn load_level(&self, id: &str) {
+    /// Reads what a bot may do into its open settings. The copy of a gateway that is away doesn't have it.
+    pub fn load_level(&self, id: &str) {
+        if self.macs.away.is_some() {
+            return;
+        }
         let (body, id) = (json!({"agentId": id}), id.to_owned());
         self.ask(
             move |api| api.post::<Access>("/v1/admin/agents/settings", body),

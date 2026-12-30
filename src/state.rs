@@ -471,6 +471,10 @@ impl State {
         body: Value,
         done: impl FnOnce(&mut State, Result<Value>) + Send + 'static,
     ) {
+        // What changes now would stay behind.
+        if self.is_moving() && !lets_finish(&path, &body) {
+            return done(self, Err(anyhow::anyhow!("The bots are moving to another Mac. Try again once that is done.")));
+        }
         #[cfg(test)]
         self.sent.push((method.into(), path.clone(), body.clone()));
         let Some(link) = self.link.clone() else { return };
@@ -513,6 +517,7 @@ impl State {
         self.branching = false;
         self.restart_outbox();
         self.refresh();
+        self.pause_old();
         self.sweep_strays()
     }
 
@@ -776,8 +781,11 @@ impl State {
         match self.panel {
             Panel::Screen => {}
             _ => {
-                if self.form.is_none() {
-                    self.edit_bot(&id)
+                match &self.form {
+                    None => self.edit_bot(&id),
+                    // The gateway was away when they opened.
+                    Some(form) if form.level.is_empty() => self.load_level(&id),
+                    _ => {}
                 }
                 self.load(format!("/v1/agents/{}/memories", encode(&id)), |s, v| s.memories = v);
                 self.load(format!("/v1/agents/{}/routines", encode(&id)), |s, v| s.routines = v);
@@ -846,6 +854,12 @@ impl State {
             Event::Bots(_) | Event::ConversationChanged(_) | Event::TurnEnded(_) | Event::ChannelsChanged(_) | Event::MemoriesChanged(_) | Event::RoutinesChanged(_) | Event::TasksChanged(_)
         );
         if let Some(leaving) = &mut self.macs.leaving {
+            // A list of bots also comes when only their last words changed.
+            let same = |bots: &[Bot]| {
+                let what = |b: &Bot| [&b.id, &b.name, &b.title, &b.description, &b.provider, &b.model, &b.reasoning_effort, &b.avatar_seed].map(String::clone);
+                bots.len() == self.bots.len() && bots.iter().all(|b| self.bots.iter().any(|old| what(old) == what(b)))
+            };
+            leaving.changed |= matches!(&event, Event::Bots(bots) if !same(bots));
             leaving.changed |= matches!(event, Event::ConversationChanged(_) | Event::TurnEnded(_) | Event::ChannelsChanged(_) | Event::MemoriesChanged(_) | Event::RoutinesChanged(_) | Event::TasksChanged(_))
         }
         if let Some(kept) = &self.macs.kept
@@ -1309,6 +1323,7 @@ impl State {
     }
 
     pub fn open_settings(&mut self, pane: Pane) {
+        self.macs.sure = false;
         (self.settings, self.menu) = (Some(pane), None);
         (self.rule, self.adding) = (None, None);
         self.hide_code();
@@ -1764,7 +1779,14 @@ impl State {
             .collect();
         if answers.len() == prompt.questions.len() {
             let body = json!({"requestId": request, "answers": answers});
-            self.change("POST", "/v1/prompts/respond".into(), body, move |s, _| s.forget(&request));
+            self.try_change("POST", "/v1/prompts/respond".into(), body, move |s, answer| match answer {
+                Ok(_) => s.forget(&request),
+                Err(e) => {
+                    // The bot still waits, so it is asked again.
+                    s.answers.retain(|(of, _), _| *of != key);
+                    s.fail(e)
+                }
+            });
         }
     }
 
@@ -1891,6 +1913,13 @@ impl State {
 }
 
 pub const COMMANDS: &str = "/v1/channels/commands";
+
+/// What can still be sent while the bots move. A bot at work has to be done first, so it can be stopped and
+/// answered, and what has been read makes no difference.
+fn lets_finish(path: &str, body: &Value) -> bool {
+    let command = path == COMMANDS && matches!(body["type"].as_str(), Some("read" | "stop"));
+    command || ["/read", "/interrupt", "/respond", "/agent-tasks/stop"].iter().any(|end| path.ends_with(end))
+}
 
 /// The files in a bot's folder, newest first. Hidden ones, links, and folders that tools fill are left out.
 pub fn files(folder: &std::path::Path) -> Vec<File> {

@@ -258,7 +258,9 @@ fn plan(here: &Tree, there: &Tree, agreed: &BTreeMap<String, Agreed>) -> Vec<(St
             continue;
         }
         // Something that isn't listed is only gone if the list is whole.
-        if h.is_none() && !here.whole || t.is_none() && !there.whole {
+        // Something new is sent all the same: the other side takes it only if it has none by that name.
+        let known = was.is_some_and(|w| h == Some(&w.here));
+        if h.is_none() && !here.whole || t.is_none() && !there.whole && (h.is_none() || known) {
             continue;
         }
         let step = match (h, t, was) {
@@ -344,6 +346,10 @@ impl Places {
 pub struct Report {
     pub folders: BTreeMap<String, PathBuf>,
     pub fault: Option<String>,
+    /// What can't be kept the same.
+    pub short: Option<String>,
+    /// A file that the gateway doesn't take, as it has another version that isn't in its list.
+    pub refused: Option<String>,
     /// Whether any file came, went or changed.
     pub moved: bool,
 }
@@ -364,7 +370,7 @@ impl Work<'_> {
         Ok(new.finish(size, there.runs)?.map(|here| Agreed { sum, here, there }))
     }
 
-    fn send(&self, name: &str, here: Stamp, was: Option<&Agreed>, there: Option<Stamp>) -> Result<Option<Agreed>> {
+    fn send(&self, name: &str, here: Stamp, was: Option<&Agreed>, there: Option<Stamp>, whole: bool) -> Result<Option<Agreed>> {
         let path = place(&self.folder, name)?;
         if let (Some(was), Some(there)) = (was, there)
             && here.runs == there.runs
@@ -373,7 +379,7 @@ impl Work<'_> {
             // It was only saved again.
             return Ok(Some(Agreed { here, there, sum: was.sum.clone() }));
         }
-        let was = was.filter(|_| there.is_some()).map(|was| was.sum.as_str());
+        let was = was.filter(|_| there.is_some() || !whole).map(|was| was.sum.as_str());
         let (mut file, mut digest) = (fs::File::open(path)?, Sha256::new());
         let there = self.gateway.put(self.bot, name, was, here, |part| {
             let count = file.read(part)?;
@@ -421,12 +427,16 @@ fn round(gateway: &Gateway, places: &Places, there: &Trees, me: &str, on: &dyn F
             fs::create_dir_all(&folder)?
         }
         let here = tree(&folder);
+        if !here.whole || !there.whole {
+            report.short.get_or_insert(format!("{name} has more files than can be synced, or folders that are too deep or can't be read. Some files are only on one Mac."));
+        }
         let work = Work { gateway, bot, folder, me };
         for (name, step) in plan(&here, there, &shelf.files) {
             if !on() {
                 break;
             }
             let (h, t, was) = (here.files.get(&name).copied(), there.files.get(&name).copied(), shelf.files.get(&name).cloned());
+            let unlisted = step == Step::Send && t.is_none() && !there.whole;
             let gone = |yes: bool| if yes { Ok(None) } else { Err(None) };
             // The new version both have, none if it is gone from both, or an error. An error without words
             // is a file that changed just now, which the next comparison sees.
@@ -435,7 +445,7 @@ fn round(gateway: &Gateway, places: &Places, there: &Trees, me: &str, on: &dyn F
                 (Step::DropHere, _, _, Some(was)) => drop(&work.folder, &name, &was.sum).map_err(Some).and_then(gone),
                 (Step::DropThere, _, _, Some(was)) => gateway.drop(bot, &name, &was.sum).map_err(Some).and_then(gone),
                 (Step::Fetch, _, Some(t), was) => work.fetch(&name, was.filter(|_| h.is_some()).map(|w| w.sum), t).map_err(Some).and_then(|a| a.map(Some).ok_or(None)),
-                (Step::Send, Some(h), t, was) => work.send(&name, h, was.as_ref(), t).map_err(Some).and_then(|a| a.map(Some).ok_or(None)),
+                (Step::Send, Some(h), t, was) => work.send(&name, h, was.as_ref(), t, there.whole).map_err(Some).and_then(|a| a.map(Some).ok_or(None)),
                 (Step::Compare, Some(h), Some(t), _) => work.compare(&name, h, t).map_err(Some).and_then(|a| a.map(Some).ok_or(None)),
                 _ => Err(None),
             };
@@ -447,6 +457,11 @@ fn round(gateway: &Gateway, places: &Places, there: &Trees, me: &str, on: &dyn F
                 Ok(None) => {
                     report.moved = true;
                     shelf.files.remove(&name);
+                }
+                Err(None) if unlisted => {
+                    let why = format!("“{name}” can't be synced. The gateway has too many files in that folder, and another version of this one. Give yours another name.");
+                    report.short = Some(why.clone());
+                    report.refused.get_or_insert(why);
                 }
                 Err(None) => {}
                 Err(Some(e)) => {
@@ -480,6 +495,7 @@ fn is_settled(places: &Places, there: &Trees) -> Result<bool> {
         if let Some((file, _)) = here.files.iter().find(|(file, f)| f.size > LARGEST && there.files.get(*file).is_none_or(|t| t.size != f.size)) {
             bail!("“{file}” in the folder of {name} is over 100 MB, so it can't be synced. Move it somewhere else first.")
         }
+        ensure!(here.whole, "The folder of {name} on this Mac has too many files, or folders that are too deep or can't be read, so some may not be synced. Move those out of it first.");
         let mut there = there.clone();
         (here.busy, there.busy) = Default::default();
         if !plan(&here, &there, &shelf.files).is_empty() {
@@ -487,6 +503,25 @@ fn is_settled(places: &Places, there: &Trees) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// What is in the folders here that never syncs, such as hidden files. All of it was made on this Mac.
+pub fn left_out(places: &Places) -> Vec<String> {
+    let mut found = vec![];
+    let mut folders: Vec<PathBuf> = places.folders().into_values().collect();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let (name, kind) = (entry.file_name().to_string_lossy().into_owned(), entry.file_type());
+            let skipped = is_skipped(&name) || kind.as_ref().is_ok_and(|k| k.is_symlink());
+            if skipped && name != ".DS_Store" && !name.starts_with(".mochis-") {
+                found.push(entry.path().strip_prefix(&places.root).unwrap_or(&entry.path()).display().to_string())
+            } else if !skipped && kind.is_ok_and(|k| k.is_dir()) {
+                folders.push(entry.path())
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 /// Compares the folders until they are the same.
@@ -499,6 +534,9 @@ pub fn settle(gateway: &Gateway, places: &Places, me: &str, on: &dyn Fn() -> boo
         let report = round(gateway, places, &trees, me, on)?;
         if let Some(fault) = report.fault {
             bail!("{fault}")
+        }
+        if let Some(why) = report.refused {
+            bail!("{why}")
         }
         // What this round sent shows in the next list.
         if !report.moved && is_settled(places, &trees)? {
@@ -607,7 +645,7 @@ mod tests {
             let (there, second) = (root.join("ada"), root.join("second"));
             write(&there, "notes/plan.md", "Launch on Thursday");
             let places = Places { root: second.join("Mochis"), book: second.join("macs-files.json") };
-            Self { there, here: places.root.join("Ada"), gateway: Gateway::join(&code, "Air").unwrap(), places, server, root }
+            Self { there, here: places.root.join("Ada"), gateway: Gateway::join(&code, "Air", "air").unwrap(), places, server, root }
         }
 
         fn sync(&self) -> Report {
@@ -727,6 +765,41 @@ mod tests {
         there.files.clear();
         let book: Book = read(&two.places.book);
         assert_eq!(plan(&here, &there, &book.0["a"].files), [])
+    }
+
+    #[test]
+    fn new_files_go_even_if_the_other_side_has_too_many_to_list() {
+        let two = Two::new("many");
+        two.sync();
+        write(&two.here, "notes.md", "new");
+        write(&two.here, "notes/plan.md", "edited");
+        write(&two.here, ".env", "secret");
+        let (_, mut trees) = two.gateway.trees("").unwrap().unwrap();
+        trees.get_mut("a").unwrap().1.whole = false;
+        let report = round(&two.gateway, &two.places, &trees, "Air", &|| true).unwrap();
+        assert_eq!((two.both("notes.md"), two.both("notes/plan.md")), (same("new"), same("edited")));
+        assert!(report.short.unwrap().starts_with("Ada has more files") && report.fault.is_none());
+        // An edit of one that isn't in the list goes too.
+        write(&two.here, "notes.md", "newer");
+        trees.get_mut("a").unwrap().1.files.remove("notes.md");
+        round(&two.gateway, &two.places, &trees, "Air", &|| true).unwrap();
+        assert_eq!(two.both("notes.md"), same("newer"));
+        // One that changed there too, unseen, stays as it is on both, and the user is told.
+        write(&two.here, "notes.md", "mine");
+        write(&two.there, "notes.md", "theirs");
+        let report = round(&two.gateway, &two.places, &trees, "Air", &|| true).unwrap();
+        assert_eq!(two.both("notes.md"), ("mine".into(), "theirs".into()));
+        assert!(report.refused.unwrap().contains("notes.md"));
+        write(&two.there, "notes.md", "newer");
+        write(&two.here, "notes.md", "newer");
+        two.sync();
+        assert_eq!(left_out(&two.places), ["Ada/.env"]);
+        settle(&two.gateway, &two.places, "Air", &|| true).unwrap();
+        for n in 0..MOST {
+            fs::write(two.here.join(format!("{n}")), "").unwrap()
+        }
+        let (_, trees) = two.gateway.trees("").unwrap().unwrap();
+        assert!(is_settled(&two.places, &trees).unwrap_err().to_string().contains("too many files"))
     }
 
     #[test]

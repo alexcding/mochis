@@ -3,7 +3,7 @@
 //!
 //! Each connection of the link is sealed with a key that only the two Macs have. The first key comes
 //! from a code that the gateway shows and that works once. It gets the other Mac a key of its own.
-use crate::api::Api;
+use crate::api::{Api, encode};
 use crate::keep::Kept;
 use crate::moving::Moved;
 use crate::phone::{hex, home, is_near, tailscale, unhex};
@@ -43,6 +43,8 @@ const LARGEST: usize = 16 << 20;
 const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// Who calls with the code and not with a key of its own.
 const NOBODY: [u8; 16] = [0; 16];
+/// How many removed Macs can still be told.
+const REMEMBERED: usize = 100;
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(|broken| broken.into_inner())
@@ -63,6 +65,9 @@ pub struct Mac {
     pub name: String,
     pub added: String,
     key: String,
+    /// Which Mac it is, however often it connects.
+    #[serde(default)]
+    machine: String,
 }
 
 /// The Mac whose bots this one uses, and the ways to reach it.
@@ -86,11 +91,21 @@ pub struct Saved {
     old: Vec<String>,
     /// Bots and groups to delete as soon as this Mac's engine runs.
     pub strays: Vec<String>,
+    /// Macs that were removed. They are told so, with their own key, so nobody else can say it.
+    removed: Vec<Mac>,
+    /// What this Mac is known by, whatever its name is.
+    machine: String,
+    /// The routines of the bots that moved away still have to be paused.
+    pause: bool,
 }
 
 impl Saved {
     fn read(file: &Path) -> Self {
         std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    pub fn waits_to_pause(&self) -> bool {
+        self.pause
     }
 
     fn write(&self, file: &Path) -> Result<()> {
@@ -305,6 +320,8 @@ pub struct Server {
     changed: Box<dyn Fn() + Send + Sync>,
     window: Mutex<Option<rune::AppHandle<State>>>,
     place: Option<(u16, String)>,
+    /// The Mac that copies everything now. The others wait.
+    holding: Mutex<Option<String>>,
 }
 
 /// The window takes nothing new while this is held.
@@ -312,6 +329,7 @@ struct Held<'a>(&'a Server);
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
+        *lock(&self.0.holding) = None;
         self.0.window(|s| s.macs.leaving = None).ok();
     }
 }
@@ -348,20 +366,42 @@ impl Server {
         get.recv_timeout(Duration::from_secs(10)).context("Its window is busy")
     }
 
+    /// The same, but once this has given up, it doesn't happen later either.
+    fn window_or_never<T: Send + 'static>(&self, act: impl FnOnce(&mut State) -> T + Send + 'static) -> Result<T> {
+        let app = lock(&self.window).clone().context("It has no window")?;
+        let (act, wait) = or_never(act);
+        app.update(move |s: &mut State, tx: &mut Tx| {
+            act(s);
+            tx.instant()
+        });
+        wait(Duration::from_secs(10)).context("Its window is busy")
+    }
+
     /// Holds still while another Mac copies everything, and then goes over to it.
-    fn hand_over(&self, name: String, mut from: In, to: &Out) -> Result<()> {
-        let held = self.window(move |s| s.start_leaving(name)).and_then(|answer| answer.map_err(|why| anyhow!(why)));
-        let fine = held.is_ok();
-        to.say(&said(held.map(|()| Value::Null)))?;
-        if !fine {
-            return Ok(());
-        }
+    fn hand_over(&self, id: &str, name: String, mut from: In, to: &Out) -> Result<()> {
+        let held = self.window_or_never(move |s| s.start_leaving(name)).and_then(|answer| answer.map_err(|why| anyhow!(why)));
+        let rules = match held {
+            Ok(rules) => rules,
+            Err(e) => return to.say(&said(Err(e))),
+        };
         let held = Held(self);
+        // Nobody else changes anything now.
+        *lock(&self.holding) = Some(id.to_owned());
+        self.calls.cut(|who| who != id);
+        to.say(&said(Ok(json!({"rules": rules, "home": std::env::var("HOME").unwrap_or_default()}))))?;
         // The other Mac says when it has everything. If it goes away before that, nothing has happened.
         let asked = from.words()?;
         let done = self.window(|s| s.may_leave()).and_then(|answer| answer.map_err(|why| anyhow!(why))).and_then(|()| {
-            let gateway = Gateway::join(asked["code"].as_str().unwrap_or_default(), &self.name)?;
-            self.save(|saved| saved.old = asked["had"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect())?;
+            let gateway = Gateway::join(asked["code"].as_str().unwrap_or_default(), &self.name, &self.machine()?)?;
+            // Joining took a moment.
+            self.window(|s| s.may_leave())?.map_err(|why| anyhow!(why))?;
+            // All of it before the answer, so this Mac is no gateway any more even if Mochis quits right after.
+            // The Macs that came here belong to the new gateway, which lets them in anew.
+            self.save(|saved| {
+                saved.old = asked["had"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect();
+                (saved.on, saved.gateway, saved.pause) = (false, Some(gateway.clone()), true);
+                saved.macs.clear()
+            })?;
             Ok((gateway, serde_json::from_value(asked["moved"].clone()).unwrap_or_default()))
         });
         match done {
@@ -370,6 +410,11 @@ impl Server {
                 to.close();
                 // The answer has to get out before every connection is cut.
                 std::thread::sleep(Duration::from_millis(300));
+                // These bots are out of date now. If this Mac ever runs them again, nothing starts by itself.
+                // If it fails, that happens as soon as they run again.
+                if let Err(e) = self.engine().and_then(|api| self.pause_old(&api)) {
+                    eprintln!("Couldn't pause the routines yet. {e:#}")
+                }
                 self.window(move |s| s.leave(gateway, &moved))?;
                 std::mem::drop(held);
                 Ok(())
@@ -378,20 +423,32 @@ impl Server {
         }
     }
 
-    /// Lets one more Mac in, the old gateway, which `ask` tells the way. From here on this Mac listens.
-    pub fn offer(self: &Arc<Self>, ask: impl FnOnce(&str, &dyn Fn() -> bool) -> Result<()>) -> Result<()> {
+    /// Pauses the routines of bots that moved to another Mac, if that is still to do.
+    pub fn pause_old(&self, api: &Api) -> Result<()> {
+        if self.saved().pause {
+            pause_routines(api)?;
+            self.save(|saved| saved.pause = false)?
+        }
+        Ok(())
+    }
+
+    /// Lets the old gateway in, which `ask` tells the way. From then on this Mac is the gateway, with the bots
+    /// that `came`. Says whether that could be saved: there is no way back, so it is no failure.
+    pub fn offer(self: &Arc<Self>, came: &[String], ask: impl FnOnce(&str, &dyn Fn() -> bool) -> Result<()>) -> Result<bool> {
         let (port, places) = (self.port(), self.places());
         ensure!(!places.is_empty(), "This Mac isn't on a network");
         self.listen(port)?;
         let code = new_code();
         *lock(&self.code) = Some(code.clone());
-        let known = self.saved().macs.len();
-        let result = ask(&invitation(&code, &places), &|| self.saved().macs.len() > known);
+        let known = self.saved().macs;
+        let result = ask(&invitation(&code, &places), &|| self.saved().macs.iter().any(|m| known.iter().all(|k| k.id != m.id)));
         *lock(&self.code) = None;
         if result.is_err() {
-            self.close(port)
+            self.close(port);
+            self.save(|saved| saved.macs = known.clone()).ok();
         }
-        result
+        // At once, as both would look for each other if Mochis quit now.
+        result.map(|()| self.arrive(came, &known))
     }
 
     /// Remembers bots that came here but don't work here yet.
@@ -399,9 +456,95 @@ impl Server {
         self.save(|saved| saved.strays.extend(ids.iter().cloned()))
     }
 
-    pub fn set_strays(&self, ids: Vec<String>) -> Result<()> {
-        self.save(|saved| saved.strays = ids)
+    /// Some of the strays were deleted, except for those that are `left`.
+    pub fn swept(&self, ids: &[String], left: &[String]) -> Result<()> {
+        self.save(|saved| saved.strays.retain(|id| !ids.contains(id) || left.contains(id)))
     }
+
+    /// This Mac is the gateway from now on. What came works, and what it had before it last left is older.
+    /// So are the Macs it knew then: `known` ones have to be added again.
+    fn arrive(self: &Arc<Self>, came: &[String], known: &[Mac]) -> bool {
+        let change = |saved: &mut Saved| {
+            (saved.on, saved.gateway, saved.pause) = (true, None, false);
+            saved.macs.retain(|m| known.iter().all(|k| k.id != m.id));
+            saved.strays.retain(|id| !came.contains(id));
+            let old = std::mem::take(&mut saved.old);
+            saved.strays.extend(old)
+        };
+        let done = self.save(change).is_ok();
+        if !done {
+            change(&mut lock(&self.saved));
+            let server = Arc::downgrade(self);
+            std::thread::spawn(move || {
+                while server.upgrade().is_some_and(|server| server.save(|_| ()).is_err()) {
+                    std::thread::sleep(Duration::from_secs(3))
+                }
+            });
+        }
+        done
+    }
+
+    fn machine(&self) -> Result<String> {
+        if self.saved().machine.is_empty() {
+            self.save(|saved| saved.machine = hex(&random::<16>()))?
+        }
+        Ok(self.saved().machine)
+    }
+}
+
+/// Something to do elsewhere, and how to wait for it. It is done in time, or never.
+fn or_never<S, T: Send>(act: impl FnOnce(&mut S) -> T + Send) -> (impl FnOnce(&mut S) + Send, impl FnOnce(Duration) -> Option<T>) {
+    let (send, get) = std::sync::mpsc::channel();
+    let late = Arc::new(Mutex::new(false));
+    let gave_up = late.clone();
+    let act = move |s: &mut S| {
+        let late = lock(&late);
+        if !*late {
+            send.send(act(s)).ok();
+        }
+    };
+    let wait = move |patience| {
+        get.recv_timeout(patience).ok().or_else(|| {
+            // It may have begun just now.
+            let mut late = lock(&gave_up);
+            *late = true;
+            get.try_recv().ok()
+        })
+    };
+    (act, wait)
+}
+
+fn pause_routines(api: &Api) -> Result<()> {
+    let bots = api.get::<Vec<Bot>>("/v1/agents")?.into_iter().map(|b| ("agent", b.id));
+    let groups = api.get::<Vec<crate::types::Channel>>("/v1/channels")?.into_iter().map(|c| ("channel", c.id));
+    let mut failed = None;
+    // One that can't be paused doesn't keep the others going.
+    for (kind, id) in bots.chain(groups) {
+        if let Err(e) = pause_all_of(api, kind, &id) {
+            failed = Some(e)
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+fn pause_all_of(api: &Api, kind: &str, id: &str) -> Result<()> {
+    let ids = |all: &[Value]| all.iter().filter(|r| r["active"] == true).filter_map(|r| r["id"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    let of = format!("/v1/agents/{}/routines", encode(id));
+    let all: Vec<Value> = if kind == "agent" { api.get(&of)? } else { api.post("/v1/channels/routines", json!({"channelId": id}))? };
+    for routine in ids(&all) {
+        if kind == "agent" {
+            api.send("PATCH", &format!("{of}/{}", encode(&routine)), Some(json!({"active": false})))?
+        } else {
+            api.send("POST", "/v1/channels/routines/update", Some(json!({"channelId": id, "routineId": routine, "active": false})))?
+        }
+    }
+    // Those that run a single time are in a list of their own.
+    let owner = json!({"kind": kind, "id": id});
+    let once: Value = api.post("/v1/routines-once/list", json!({"owner": owner}))?;
+    for routine in ids(once["routines"].as_array().map_or(&[], Vec::as_slice)) {
+        api.send("POST", "/v1/routines-once/update", Some(json!({"owner": owner, "id": routine, "active": false})))?
+    }
+    Ok(())
 }
 
 /// Another address than the usual one. Two on one Mac, as in a test, can't share a port.
@@ -424,6 +567,7 @@ impl Server {
             changed,
             window: Mutex::default(),
             place: own_place(),
+            holding: Mutex::default(),
         }
     }
 
@@ -475,7 +619,12 @@ impl Server {
     }
 
     fn remove(&self, id: &str) -> Result<()> {
-        self.save(|saved| saved.macs.retain(|m| m.id != id))?;
+        self.save(|saved| {
+            let gone: Vec<Mac> = saved.macs.extract_if(.., |m| m.id == id).collect();
+            saved.removed.extend(gone);
+            let spare = saved.removed.len().saturating_sub(REMEMBERED);
+            saved.removed.drain(..spare);
+        })?;
         self.calls.cut(|whose| whose == id);
         Ok(())
     }
@@ -485,7 +634,8 @@ impl Server {
             return lock(&self.code).as_ref().map(|code| (String::new(), key_of(code)));
         }
         let id = hex(who);
-        let key = unhex(&lock(&self.saved).macs.iter().find(|m| m.id == id)?.key)?;
+        let saved = lock(&self.saved);
+        let key = unhex(&saved.macs.iter().chain(&saved.removed).find(|m| m.id == id)?.key)?;
         Some((id, key.try_into().ok()?))
     }
 
@@ -508,11 +658,21 @@ impl Server {
             to.close();
             return Ok(());
         }
+        if lock(&self.saved).removed.iter().any(|m| m.id == id) {
+            to.say(&json!({"removed": true}))?;
+            to.close();
+            return Ok(());
+        }
+        if lock(&self.holding).as_ref().is_some_and(|mover| *mover != id) {
+            to.say(&said(Err(anyhow!("Its bots are moving to another Mac"))))?;
+            to.close();
+            return Ok(());
+        }
         let number = self.calls.add(&id, &call)?;
         call.set_read_timeout(Some(SILENCE))?;
         // It may have been removed, or everybody turned away, a moment ago.
         let still = self.open.load(Ordering::SeqCst) && lock(&self.saved).macs.iter().any(|m| m.id == id);
-        let result = if still { self.answer(&asked, from, to) } else { Err(anyhow!("Removed")) };
+        let result = if still { self.answer(&id, &asked, from, to) } else { Err(anyhow!("Removed")) };
         self.calls.end(number);
         result
     }
@@ -522,8 +682,12 @@ impl Server {
         ensure!(asked["do"] == "join", "Not a request for a new Mac");
         lock(&self.code).take_if(|code| key_of(code) == *key).context("This code has been used. Get a new one.")?;
         let name: String = asked["name"].as_str().unwrap_or("Mac").chars().filter(|c| !c.is_control()).take(60).collect();
-        let mac = Mac { id: hex(&random::<16>()), name, added: chrono::Utc::now().to_rfc3339(), key: hex(&random::<32>()) };
-        self.save(|saved| saved.macs.push(mac.clone()))?;
+        let mac = Mac { id: hex(&random::<16>()), name, added: chrono::Utc::now().to_rfc3339(), key: hex(&random::<32>()), machine: asked["machine"].as_str().unwrap_or_default().to_owned() };
+        self.save(|saved| {
+            // One that connects again takes its own old place.
+            saved.macs.retain(|m| m.machine.is_empty() || m.machine != mac.machine);
+            saved.macs.push(mac.clone())
+        })?;
         (self.changed)();
         Ok(json!({"id": mac.id, "key": mac.key, "name": self.name}))
     }
@@ -532,7 +696,7 @@ impl Server {
         lock(&self.engine).clone().context("Its bots are still starting")
     }
 
-    fn answer(&self, asked: &Value, from: In, to: Out) -> Result<()> {
+    fn answer(&self, id: &str, asked: &Value, from: In, to: Out) -> Result<()> {
         let text = |name: &str| asked[name].as_str().unwrap_or_default().to_owned();
         match asked["do"].as_str() {
             Some("engine") => return carry(TcpStream::connect(self.engine()?.place()?)?, from, to),
@@ -574,7 +738,7 @@ impl Server {
                     ready => to.say(&said(ready.map(|_| json!(false))))?,
                 }
             }
-            Some("hold") => self.hand_over(text("name"), from, &to)?,
+            Some("hold") => self.hand_over(id, text("name"), from, &to)?,
             Some("drop") => to.say(&said(self.engine().and_then(|api| Ok(json!(shared::drop(&folder(&api, &text("bot"))?, &text("path"), &text("was"))?)))))?,
             _ => to.say(&said(Err(anyhow!("The other Mac has an older Mochis. Update it."))))?,
         }
@@ -615,10 +779,10 @@ fn find(api: &Api, bot: &str, path: &str) -> Result<std::fs::File> {
 
 impl Gateway {
     /// Uses up an invitation, and comes back with a key for this Mac.
-    pub fn join(invitation: &str, me: &str) -> Result<Self> {
+    pub fn join(invitation: &str, me: &str, machine: &str) -> Result<Self> {
         let (code, places) = read_invitation(invitation).context("This isn't a whole code. Copy it on the other Mac and paste it here.")?;
         let (mut from, to) = call(&places, &NOBODY, &key_of(&code))?;
-        to.say(&json!({"do": "join", "name": me}))?;
+        to.say(&json!({"do": "join", "name": me, "machine": machine}))?;
         let answer = heard(from.words().context("The other Mac didn't take this code. Get a new one there.")?)?;
         let text = |name: &str| answer[name].as_str().map(str::to_owned).context("The other Mac gave no key");
         Ok(Self { name: text("name")?, places, id: text("id")?, key: text("key")? })
@@ -702,7 +866,9 @@ impl Gateway {
     /// Asks it to hold still, so that everything can be copied from it. It does until this is dropped.
     pub fn hold(&self, me: &str) -> Result<Hold> {
         let (mut from, to) = self.ask(json!({"do": "hold", "name": me}))?;
-        heard(from.words()?)?;
+        let answer = heard(from.words()?)?;
+        let rules = serde_json::from_value(answer["rules"].clone()).context("It didn't say its rules")?;
+        let home = answer["home"].as_str().unwrap_or_default().to_owned();
         let had = {
             let (_door, api) = self.connect()?;
             let bots = api.get::<Vec<Bot>>("/v1/agents")?.into_iter().map(|b| b.id);
@@ -715,7 +881,7 @@ impl Gateway {
                 std::thread::sleep(BEAT)
             }
         });
-        Ok(Hold { from, to, had })
+        Ok(Hold { from, to, had, rules, home })
     }
 
     /// Whether it answers.
@@ -742,6 +908,9 @@ pub struct Hold {
     to: Arc<Out>,
     /// The bots and groups it has.
     had: Vec<String>,
+    /// The user's standing answers there, and the home folder that their paths are in.
+    pub rules: Vec<crate::rules::Rule>,
+    pub home: String,
 }
 
 impl Hold {
@@ -764,6 +933,9 @@ impl Drop for Hold {
 }
 
 fn heard(answer: Value) -> Result<Value> {
+    if answer["removed"] == true {
+        return Err(Unknown.into());
+    }
     match answer["error"].as_str() {
         Some(why) => bail!("{why}"),
         None => Ok(answer["ok"].clone()),
@@ -879,11 +1051,13 @@ pub struct Desk {
     /// This Mac takes over from the gateway, or another one from this Mac.
     pub moving: Option<crate::moving::Move>,
     pub leaving: Option<Leaving>,
+    /// The user was told that disconnecting deletes messages.
+    pub sure: bool,
     /// Goes up with every change of gateway, so that a connection to the last one ends.
     pub turn: Arc<AtomicUsize>,
 }
 
-/// The gateway hung up on this Mac's key, as it does once this Mac is removed there.
+/// The gateway said, with this Mac's own key, that this Mac was removed there.
 #[derive(Debug)]
 pub struct Unknown;
 
@@ -895,10 +1069,10 @@ impl std::fmt::Display for Unknown {
 
 impl std::error::Error for Unknown {}
 
-/// A gateway that doesn't have the key hangs up after the hello, while this Mac still writes or once it reads.
+/// Whoever answers may hang up after the hello. That may not even be the gateway, so it proves nothing.
 fn hung_up(e: anyhow::Error) -> anyhow::Error {
     match e.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
-        Some(ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe) => Unknown.into(),
+        Some(ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe) => anyhow!("It hung up. If this goes on, connect this Mac again"),
         _ => e,
     }
 }
@@ -1059,9 +1233,10 @@ impl State {
     pub fn join_gateway(&mut self) {
         let text = self.macs.invitation.text.trim().to_owned();
         let Some(app) = self.app.clone().filter(|_| !self.macs.busy && !text.is_empty()) else { return };
+        let Some(server) = self.macs.server.clone() else { return };
         (self.macs.busy, self.macs.fault) = (true, None);
         std::thread::spawn(move || {
-            let answer = Gateway::join(&text, &name());
+            let answer = server.machine().and_then(|machine| Gateway::join(&text, &name(), &machine));
             app.update(move |s: &mut State, tx: &mut Tx| {
                 s.macs.busy = false;
                 match answer {
@@ -1074,7 +1249,7 @@ impl State {
     }
 
     /// Takes nothing new from now on, because another Mac copies everything.
-    fn start_leaving(&mut self, name: String) -> Result<(), String> {
+    fn start_leaving(&mut self, name: String) -> Result<Vec<crate::rules::Rule>, String> {
         if self.macs.leaving.is_some() || self.backup.busy.is_some() {
             return Err("It is busy with a backup or another move. Try again in a moment.".into());
         }
@@ -1082,7 +1257,7 @@ impl State {
             return Err(format!("{} is at work. Wait until it is done, or stop it.", bot.name));
         }
         self.macs.leaving = Some(Leaving { name, changed: false });
-        Ok(())
+        Ok(self.prefs.rules.clone())
     }
 
     fn may_leave(&mut self) -> Result<(), String> {
@@ -1097,25 +1272,31 @@ impl State {
         self.rename_chats(moved);
         let name = gateway.name.clone();
         self.macs.leaving = None;
+        self.macs.macs.clear();
         self.set_gateway(Some(gateway));
         self.notice = Some(self.macs.fault.take().unwrap_or_else(|| format!("{name} is the gateway now. This Mac uses its bots.")))
     }
 
     /// Runs the bots from now on. What came from the last gateway is here already, and it knows the way.
     pub fn become_gateway(&mut self) {
-        let (Some(server), Some(old)) = (self.macs.server.clone(), self.macs.gateway.clone()) else { return };
-        let saved = server.save(|saved| {
-            (saved.on, saved.gateway) = (true, None);
-            // What just came works from now on. What this Mac had before it last left is older.
-            saved.strays = std::mem::take(&mut saved.old);
-        });
+        let Some(old) = self.macs.gateway.clone() else { return };
         self.start_over();
         self.macs.on = true;
+        self.macs.macs = self.macs.server.as_ref().map(|s| s.saved().macs).unwrap_or_default();
         Kept::new(&self.macs.copies, &old.id, &old.name).delete();
-        self.clear_files();
-        if let Err(e) = saved {
-            self.macs.fault = Some(format!("{e:#}"))
+        self.clear_files()
+    }
+
+    /// Goes back to this Mac's own bots. Messages that still wait would be lost, so that is asked first.
+    pub fn disconnect(&mut self) {
+        let waiting = self.macs.outbox.all.len();
+        if waiting > 0 && !std::mem::replace(&mut self.macs.sure, true) {
+            let messages = if waiting == 1 { "1 message hasn't".into() } else { format!("{waiting} messages haven't") };
+            self.macs.fault = Some(format!("{messages} been sent. Disconnecting deletes what waits."));
+            return;
         }
+        self.macs.sure = false;
+        self.set_gateway(None)
     }
 
     /// Uses the bots of another Mac, or this one's own again.
@@ -1149,7 +1330,7 @@ impl State {
 /// Two Macs that lead nowhere, for pictures of the settings.
 #[cfg(any(test, feature = "previews"))]
 pub fn sample() -> Desk {
-    let mac = |name: &str| Mac { id: name.into(), name: name.into(), added: "2026-12-29T09:30:00Z".into(), key: String::new() };
+    let mac = |name: &str| Mac { id: name.into(), name: name.into(), added: "2026-12-29T09:30:00Z".into(), key: String::new(), machine: String::new() };
     let code = invitation("00000-00000-00000-00000-00000-0", &["mac-studio.local".into()]);
     Desk { on: true, macs: vec![mac("MacBook Air")], code: Some(code), ..Default::default() }
 }
@@ -1242,11 +1423,11 @@ pub mod tests {
     #[test]
     fn another_mac_uses_the_bots_until_it_is_removed() {
         let (root, server, code) = gateway("use");
-        let mac = Gateway::join(&code, "Air").unwrap();
+        let mac = Gateway::join(&code, "Air", "Air").unwrap();
         assert_eq!((mac.name.as_str(), server.saved().macs[0].name.as_str()), ("Studio", "Air"));
         // The code is used up, and a made-up one was never good.
-        assert!(Gateway::join(&code, "Thief").is_err());
-        assert!(Gateway::join(&invitation(&new_code(), &mac.places), "Thief").is_err());
+        assert!(Gateway::join(&code, "Thief", "Thief").is_err());
+        assert!(Gateway::join(&invitation(&new_code(), &mac.places), "Thief", "Thief").is_err());
         assert_eq!(server.saved().macs.len(), 1);
 
         let (door, api) = mac.connect().unwrap();
@@ -1276,9 +1457,129 @@ pub mod tests {
     }
 
     #[test]
+    fn only_the_gateway_itself_can_say_that_a_mac_was_removed() {
+        let (root, server, code) = gateway("imposter");
+        let mut mac = Gateway::join(&code, "Air", "air").unwrap();
+        // Something else that has its address now, and hangs up as soon as it has said hello.
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let real = std::mem::replace(&mut mac.places, vec![format!("127.0.0.1:{}", other.local_addr().unwrap().port())]);
+        std::thread::spawn(move || {
+            for mut stream in other.incoming().flatten() {
+                stream.read_exact(&mut [0; 48]).ok();
+                stream.write_all(&random::<32>()).ok();
+            }
+        });
+        for _ in 0..20 {
+            assert!(!mac.connect().err().unwrap().is::<Unknown>())
+        }
+        mac.places = real;
+        // A gateway that lost its list doesn't know the key, which isn't the same as removing it.
+        let macs = std::mem::take(&mut lock(&server.saved).macs);
+        assert!(!mac.connect().err().unwrap().is::<Unknown>());
+        lock(&server.saved).macs = macs;
+        assert!(mac.connect().is_ok());
+        server.remove(&mac.id).unwrap();
+        assert!(mac.connect().err().unwrap().is::<Unknown>());
+        std::fs::remove_dir_all(root).unwrap()
+    }
+
+    #[test]
+    fn a_mac_that_connects_again_takes_its_old_place() {
+        let (root, server, code) = gateway("again");
+        Gateway::join(&code, "Air", "air").unwrap();
+        for (name, machine) in [("Mini", "mini"), ("Air 2", "air")] {
+            let code = new_code();
+            *lock(&server.code) = Some(code.clone());
+            let port = server.listen(0).unwrap();
+            Gateway::join(&invitation(&code, &[format!("127.0.0.1:{port}")]), name, machine).unwrap();
+        }
+        assert_eq!(server.saved().macs.iter().map(|m| m.name.clone()).collect::<Vec<_>>(), ["Mini", "Air 2"]);
+        // While one copies everything, the others wait, and aren't taken for removed.
+        *lock(&server.holding) = Some("somebody".into());
+        let mac = &server.saved().macs[0];
+        let mini = Gateway { name: String::new(), places: vec![format!("127.0.0.1:{}", server.listen(0).unwrap())], id: mac.id.clone(), key: mac.key.clone() };
+        let why = mini.connect().err().unwrap();
+        assert!(!why.is::<Unknown>() && why.to_string().contains("moving"), "{why:#}");
+        std::fs::remove_dir_all(root).unwrap()
+    }
+
+    #[test]
+    fn strays_are_kept_until_they_are_deleted() {
+        let (root, server, code) = gateway("strays");
+        let of = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        server.note_strays(&of(&["first"])).unwrap();
+        server.note_strays(&of(&["a", "b"])).unwrap();
+        server.swept(&of(&["a", "b"]), &of(&["b"])).unwrap();
+        assert_eq!(server.saved().strays, of(&["first", "b"]));
+        server.note_strays(&of(&["new"])).unwrap();
+        Gateway::join(&code, "Air", "air").unwrap();
+        let known = server.saved().macs;
+        server.save(|saved| (saved.old, saved.pause, saved.gateway) = (of(&["old"]), true, sample_away().gateway)).unwrap();
+        // The disk is full. This Mac is the gateway all the same, and that is saved once it can be.
+        let file = root.join("macs.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("full")).unwrap();
+        assert!(!server.arrive(&of(&["new"]), &known));
+        let now = server.saved();
+        assert!(now.on && now.gateway.is_none() && !now.pause && now.macs.is_empty());
+        std::fs::remove_dir_all(&file).unwrap();
+        for _ in 0..100 {
+            if file.is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100))
+        }
+        let saved = Saved::read(&root.join("macs.json"));
+        assert!(saved.on && saved.gateway.is_none() && saved.old.is_empty());
+        assert_eq!(saved.strays, of(&["first", "b", "old"]));
+        std::fs::remove_dir_all(root).unwrap()
+    }
+
+    #[test]
+    fn what_was_given_up_never_happens() {
+        let (act, wait) = or_never(|n: &mut i32| {
+            *n += 1;
+            *n
+        });
+        let mut n = 0;
+        assert_eq!(wait(Duration::from_millis(1)), None);
+        act(&mut n);
+        assert_eq!(n, 0);
+        let (act, wait) = or_never(|n: &mut i32| *n + 1);
+        act(&mut n);
+        assert_eq!(wait(Duration::ZERO), Some(1))
+    }
+
+    /// A Mac that was let in when this one was the gateway before doesn't get in again by itself.
+    #[test]
+    fn a_new_gateway_only_knows_the_old_one() {
+        let (root, server, code) = gateway("anew");
+        let lost = Gateway::join(&code, "Lost", "lost").unwrap();
+        server.close(server.port());
+        let mut old = None;
+        let place = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut other = Server::new(root.join("other.json"), "Air".into(), Box::new(|| {}));
+        other.place = Some((place, format!("127.0.0.1:{place}")));
+        *lock(&other.saved) = server.saved();
+        *lock(&other.engine) = Some(engine(&root.join("ada")));
+        let other = Arc::new(other);
+        assert!(other.offer(&[], |invitation, joined| {
+            old = Some(Gateway::join(invitation, "Studio", "studio")?);
+            assert!(joined());
+            Ok(())
+        })
+        .unwrap());
+        assert_eq!(other.saved().macs.iter().map(|m| m.name.clone()).collect::<Vec<_>>(), ["Studio"]);
+        assert!(old.unwrap().connect().is_ok());
+        let lost = Gateway { places: vec![format!("127.0.0.1:{place}")], ..lost };
+        assert!(lost.connect().is_err());
+        std::fs::remove_dir_all(root).unwrap()
+    }
+
+    #[test]
     fn a_gateway_that_stops_sharing_cuts_everybody_off() {
         let (root, server, code) = gateway("stop");
-        let mac = Gateway::join(&code, "Air").unwrap();
+        let mac = Gateway::join(&code, "Air", "Air").unwrap();
         let (_door, api) = mac.connect().unwrap();
         let mut events = api.socket("/quiet").err();
         assert!(events.take().is_some(), "the stand-in has no sockets");
@@ -1295,7 +1596,7 @@ pub mod tests {
     #[test]
     fn a_quiet_connection_stays() {
         let (root, _server, code) = gateway("quiet");
-        let (door, _api) = Gateway::join(&code, "Air").unwrap().connect().unwrap();
+        let (door, _api) = Gateway::join(&code, "Air", "Air").unwrap().connect().unwrap();
         let mut plain = TcpStream::connect((Ipv4Addr::LOCALHOST, door.port)).unwrap();
         std::thread::sleep(SILENCE + Duration::from_secs(3));
         plain.write_all(b"POST /echo HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello").unwrap();

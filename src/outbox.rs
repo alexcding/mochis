@@ -512,6 +512,34 @@ mod tests {
     }
 
     #[test]
+    fn disconnecting_asks_before_it_deletes_messages() {
+        let mut s = remote("sure");
+        s.macs.away = Some(Local::now());
+        say(&mut s, "one");
+        s.disconnect();
+        assert!(s.macs.sure && s.macs.fault.as_ref().unwrap().starts_with("1 message hasn't"));
+        assert!(!s.is_gateway() && s.macs.outbox.all.len() == 1);
+        s.macs.kept.unwrap().delete()
+    }
+
+    #[test]
+    fn nothing_changes_while_the_bots_move() {
+        let mut s = remote("moving");
+        s.macs.moving = Some(crate::moving::sample());
+        s.change("PATCH", "/v1/agents/a".into(), json!({"name": "New"}), |_, _| panic!("it went through"));
+        assert!(s.sent.is_empty() && s.notice.take().unwrap().contains("moving") && !s.can_send());
+        // A bot at work can be answered and stopped, or the move would never start.
+        s.command("g", json!({"type": "read", "throughSequence": 1}));
+        s.command("g", json!({"type": "stop"}));
+        s.decide(json!("r"), true);
+        s.change("POST", "/v1/prompts/respond".into(), json!({}), |_, _| {});
+        assert!(s.sent.len() == 4 && s.notice.is_none());
+        s.command("g", json!({"type": "save"}));
+        assert!(s.sent.len() == 4 && s.notice.is_some());
+        s.macs.kept.unwrap().delete()
+    }
+
+    #[test]
     fn files_wait_with_their_message() {
         let mut s = remote("files");
         s.macs.away = Some(Local::now());
