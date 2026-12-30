@@ -31,6 +31,8 @@ const PORT: u16 = 47825;
 /// The most connections at once. A window keeps a handful open.
 const CROWD: usize = 128;
 /// The time to reach the gateway, and for a new connection to say what it wants.
+/// How often a Mac asks the gateway for its sidebar.
+const LAYOUT_EVERY: Duration = Duration::from_secs(3);
 const PATIENCE: Duration = Duration::from_secs(6);
 /// How often a quiet connection shows that it is still there, and how long it may stay silent.
 const BEAT: Duration = Duration::from_secs(5);
@@ -322,6 +324,8 @@ pub struct Server {
     place: Option<(u16, String)>,
     /// The Mac that copies everything now. The others wait.
     holding: Mutex<Option<String>>,
+    /// The sidebar as this Mac's window has it, for the other Macs.
+    layout: Mutex<crate::prefs::Layout>,
 }
 
 /// The window takes nothing new while this is held.
@@ -527,7 +531,7 @@ fn pause_routines(api: &Api) -> Result<()> {
     failed.map_or(Ok(()), Err)
 }
 
-fn pause_all_of(api: &Api, kind: &str, id: &str) -> Result<()> {
+pub fn pause_all_of(api: &Api, kind: &str, id: &str) -> Result<()> {
     let ids = |all: &[Value]| all.iter().filter(|r| r["active"] == true).filter_map(|r| r["id"].as_str().map(str::to_owned)).collect::<Vec<_>>();
     let of = format!("/v1/agents/{}/routines", encode(id));
     let all: Vec<Value> = if kind == "agent" { api.get(&of)? } else { api.post("/v1/channels/routines", json!({"channelId": id}))? };
@@ -568,7 +572,13 @@ impl Server {
             window: Mutex::default(),
             place: own_place(),
             holding: Mutex::default(),
+            layout: Mutex::default(),
         }
+    }
+
+    /// Keeps what the other Macs are told about the sidebar up to date.
+    pub fn set_layout(&self, layout: crate::prefs::Layout) {
+        *lock(&self.layout) = layout
     }
 
     pub fn saved(&self) -> Saved {
@@ -739,6 +749,69 @@ impl Server {
                 }
             }
             Some("hold") => self.hand_over(id, text("name"), from, &to)?,
+            Some("skill") => {
+                let done = self.engine().and_then(|api| {
+                    let (paths, workspace) = (crate::engine::Paths::new(), folder(&api, &text("bot"))?);
+                    let files: Option<Vec<(String, Vec<u8>)>> = serde_json::from_value(asked["files"].clone()).ok().flatten();
+                    match files {
+                        Some(files) => crate::market::place_files(&paths.workspaces(), &workspace, &text("slug"), Some(&files)),
+                        None if asked["on"] != true => crate::market::place_files(&paths.workspaces(), &workspace, &text("slug"), None),
+                        None => {
+                            let cache = crate::market::cache_of(&paths);
+                            let catalog = crate::market::load(&cache)?;
+                            crate::market::place(&cache, &catalog, &paths.workspaces(), &workspace, &text("slug"), true)
+                        }
+                    }
+                });
+                to.say(&said(done.map(|()| Value::Null)))?
+            }
+            // Which bots have skills of the user's own that Mochis added.
+            Some("own-skills") => {
+                let found = self.engine().and_then(|api| {
+                    let bots: Vec<crate::types::Bot> = api.get("/v1/agents")?;
+                    Ok(json!(bots.iter().map(|b| (b.id.clone(), crate::market::own_skills_in(std::path::Path::new(&b.workspace_path)))).collect::<Vec<_>>()))
+                });
+                to.say(&said(found))?
+            }
+            Some("own-skill") => {
+                let files: Option<Vec<(String, String)>> = serde_json::from_value(asked["files"].clone()).ok();
+                let done = self.engine().and_then(|api| {
+                    let (paths, workspace) = (crate::engine::Paths::new(), folder(&api, &text("bot"))?);
+                    crate::market::place_own(&paths.workspaces(), &workspace, &text("slug"), files.as_deref())
+                });
+                to.say(&said(done.map(|()| Value::Null)))?
+            }
+            Some("has") => to.say(&said(Ok(json!(crate::engine::find(&text("program"), &crate::engine::search_path()).is_some()))))?,
+            // The sidebar, the same on every Mac: as it is here, unless the other Mac has seen it already.
+            Some("layout") => {
+                let layout = lock(&self.layout).clone();
+                let digest = layout.digest();
+                to.say(&said(Ok(if digest == text("seen") { Value::Null } else { json!([digest, layout]) })))?
+            }
+            Some("set-layout") => {
+                let layout: Result<crate::prefs::Layout> = serde_json::from_value(asked["layout"].clone()).context("That isn't a sidebar");
+                // A change made from a sidebar that is old by now keeps what changed here since.
+                let base: Option<crate::prefs::Layout> = serde_json::from_value(asked["base"].clone()).ok();
+                let digest = layout.map(|layout| {
+                    let now = lock(&self.layout).clone();
+                    let layout = match base {
+                        Some(base) if base.digest() != now.digest() => crate::prefs::Layout::merge(&base, &layout, &now),
+                        _ => layout,
+                    };
+                    let digest = layout.digest();
+                    self.set_layout(layout.clone());
+                    // The window takes it when it can. Until then the other Macs hear it from here.
+                    if let Some(app) = lock(&self.window).clone() {
+                        app.update(move |s: &mut State, tx: &mut Tx| {
+                            layout.put(&mut s.prefs);
+                            s.save_prefs();
+                            tx.instant()
+                        })
+                    }
+                    json!(digest)
+                });
+                to.say(&said(digest))?
+            }
             Some("drop") => to.say(&said(self.engine().and_then(|api| Ok(json!(shared::drop(&folder(&api, &text("bot"))?, &text("path"), &text("was"))?)))))?,
             _ => to.say(&said(Err(anyhow!("The other Mac has an older Mochis. Update it."))))?,
         }
@@ -882,6 +955,38 @@ impl Gateway {
             }
         });
         Ok(Hold { from, to, had, rules, home })
+    }
+
+    /// The sidebar there, and what to call it. None if it is the one that was seen.
+    pub fn layout(&self, seen: &str) -> Result<Option<(String, crate::prefs::Layout)>> {
+        self.words(json!({"do": "layout", "seen": seen}))
+    }
+
+    /// Arranges the sidebar there as it is here. `base` is the one there that this was changed from, so that
+    /// what changed there since stays. Says what it is called there now.
+    pub fn set_layout(&self, base: &crate::prefs::Layout, layout: &crate::prefs::Layout) -> Result<String> {
+        self.words(json!({"do": "set-layout", "base": base, "layout": layout}))
+    }
+
+    /// Gives a bot there a skill from the Marketplace, or takes it away.
+    /// The skills of the user's own that Mochis added there, by bot.
+    pub fn own_skills(&self) -> Result<Vec<(String, Vec<String>)>> {
+        self.words(json!({"do": "own-skills"}))
+    }
+
+    /// With its files from here when there are some, so the gateway needn't fetch the catalog first.
+    pub fn market_skill(&self, bot: &str, slug: &str, on: bool, files: Option<Vec<(String, Vec<u8>)>>) -> Result<()> {
+        self.words::<Value>(json!({"do": "skill", "bot": bot, "slug": slug, "on": on, "files": files})).map(|_| ())
+    }
+
+    /// Puts a skill of the user's own in a bot's folder there, or takes it out.
+    pub fn own_skill(&self, bot: &str, slug: &str, files: Option<&[(String, String)]>) -> Result<()> {
+        self.words::<Value>(json!({"do": "own-skill", "bot": bot, "slug": slug, "files": files})).map(|_| ())
+    }
+
+    /// Whether a program is there for the bots to start.
+    pub fn has(&self, program: &str) -> Result<bool> {
+        self.words(json!({"do": "has", "program": program}))
     }
 
     /// Whether it answers.
@@ -1055,6 +1160,22 @@ pub struct Desk {
     pub sure: bool,
     /// Goes up with every change of gateway, so that a connection to the last one ends.
     pub turn: Arc<AtomicUsize>,
+    /// The gateway's sidebar as this Mac last had it, whether it has been heard since connecting, and how
+    /// many changes from here are on their way there.
+    pub layout_seen: String,
+    pub layout_heard: bool,
+    pub layout_sending: Arc<AtomicUsize>,
+    /// The gateway's sidebar this Mac's changes are made from, and whether one of them hasn't arrived yet.
+    pub layout_base: crate::prefs::Layout,
+    pub layout_unsent: Arc<AtomicBool>,
+    /// Said once while the gateway is away.
+    pub layout_failed: bool,
+    /// The turn whose sidebar is followed, so that one follower is enough.
+    pub layout_follows: Option<usize>,
+    /// What this Mac has of its own that the gateway doesn't, while it is offered or moved there.
+    pub migrating: Option<crate::migrate::Migrating>,
+    /// This Mac's last engine, which may still be stopping. Another one waits for it.
+    pub stopping: crate::engine::Engine,
 }
 
 /// The gateway said, with this Mac's own key, that this Mac was removed there.
@@ -1165,6 +1286,7 @@ impl State {
         };
         let server = Arc::new(Server::new(file, name(), Box::new(changed)));
         *lock(&server.window) = Some(window);
+        server.set_layout(crate::prefs::Layout::of(&self.prefs));
         let saved = server.saved();
         (self.macs.on, self.macs.macs, self.macs.gateway) = (false, saved.macs, saved.gateway);
         self.macs.server = Some(server);
@@ -1240,8 +1362,117 @@ impl State {
             app.update(move |s: &mut State, tx: &mut Tx| {
                 s.macs.busy = false;
                 match answer {
-                    Ok(gateway) => s.set_gateway(Some(gateway)),
+                    Ok(gateway) => {
+                        s.set_gateway(Some(gateway));
+                        // What this Mac has of its own may belong there too.
+                        s.look_for_own()
+                    }
                     Err(e) => s.macs.fault = Some(format!("{e:#}")),
+                }
+                tx.instant()
+            })
+        });
+    }
+
+    /// Keeps the sidebar as the gateway has it, every few seconds, until this Mac uses another one.
+    pub fn follow_layout(&mut self) {
+        let (Some(gateway), Some(app)) = (self.macs.gateway.clone(), self.app.clone()) else { return };
+        let (turn, now, sending) = (self.macs.turn.clone(), self.macs.turn.load(Ordering::SeqCst), self.macs.layout_sending.clone());
+        let unsent = self.macs.layout_unsent.clone();
+        if self.macs.layout_follows.replace(now) == Some(now) {
+            return;
+        }
+        let mut seen = if self.macs.layout_heard { self.macs.layout_seen.clone() } else { String::new() };
+        std::thread::spawn(move || {
+            let mut failed = false;
+            while turn.load(Ordering::SeqCst) == now {
+                // A change from here that couldn't be sent goes first, and is tried again until it arrives.
+                if unsent.load(Ordering::SeqCst) && sending.load(Ordering::SeqCst) == 0 {
+                    app.update(move |s: &mut State, tx: &mut Tx| {
+                        if s.macs.turn.load(Ordering::SeqCst) == now {
+                            s.send_layout()
+                        }
+                        tx.instant()
+                    });
+                    std::thread::sleep(LAYOUT_EVERY);
+                    continue;
+                }
+                // A change from here that hasn't arrived yet isn't undone by what was there before it.
+                let heard = if sending.load(Ordering::SeqCst) == 0 { Some(gateway.layout(&seen)) } else { None };
+                // Once is enough while the gateway is away.
+                match &heard {
+                    Some(Err(e)) if !std::mem::replace(&mut failed, true) => eprintln!("Couldn't get the sidebar there. {e:#}"),
+                    Some(Ok(_)) => failed = false,
+                    _ => {}
+                }
+                if let Some(Ok(Some((digest, layout)))) = heard {
+                    seen.clone_from(&digest);
+                    app.update(move |s: &mut State, tx: &mut Tx| {
+                        if s.macs.turn.load(Ordering::SeqCst) == now && s.macs.layout_sending.load(Ordering::SeqCst) == 0 && !s.macs.layout_unsent.load(Ordering::SeqCst) {
+                            s.take_layout(digest, layout)
+                        }
+                        tx.instant()
+                    });
+                }
+                std::thread::sleep(LAYOUT_EVERY)
+            }
+        });
+    }
+
+    fn take_layout(&mut self, digest: String, layout: crate::prefs::Layout) {
+        self.macs.layout_heard = true;
+        self.macs.layout_base = layout.clone();
+        if digest == crate::prefs::Layout::of(&self.prefs).digest() {
+            self.macs.layout_seen = digest;
+            return;
+        }
+        layout.put(&mut self.prefs);
+        self.macs.layout_seen = digest;
+        self.save_prefs()
+    }
+
+    /// Sends a change of the sidebar here to the gateway, once this Mac has its sidebar.
+    /// One change is on its way at a time, so that each is made from the one before. One that can't be sent
+    /// waits, and the follower tries it again.
+    pub fn send_layout(&mut self) {
+        let (Some(gateway), Some(app)) = (self.macs.gateway.clone().filter(|_| self.macs.layout_heard), self.app.clone()) else { return };
+        let layout = crate::prefs::Layout::of(&self.prefs);
+        let digest = layout.digest();
+        let (sending, unsent) = (self.macs.layout_sending.clone(), self.macs.layout_unsent.clone());
+        if digest == self.macs.layout_seen && !unsent.load(Ordering::SeqCst) {
+            return;
+        }
+        if sending.load(Ordering::SeqCst) > 0 {
+            unsent.store(true, Ordering::SeqCst);
+            return;
+        }
+        unsent.store(false, Ordering::SeqCst);
+        self.macs.layout_seen = digest;
+        let (base, now) = (self.macs.layout_base.clone(), self.macs.turn.load(Ordering::SeqCst));
+        sending.fetch_add(1, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            let sent = gateway.set_layout(&base, &layout);
+            app.update(move |s: &mut State, tx: &mut Tx| {
+                s.macs.layout_sending.fetch_sub(1, Ordering::SeqCst);
+                if s.macs.turn.load(Ordering::SeqCst) != now {
+                    return tx.instant();
+                }
+                match sent {
+                    // What it is there now, mixed with a change there or not, comes with the next look. Another
+                    // change that came while this one was on its way goes now.
+                    Ok(_) => {
+                        (s.macs.layout_base, s.macs.layout_failed) = (layout, false);
+                        if s.macs.layout_unsent.load(Ordering::SeqCst) {
+                            s.send_layout()
+                        }
+                    }
+                    // The follower tries again in a few seconds.
+                    Err(e) => {
+                        s.macs.layout_unsent.store(true, Ordering::SeqCst);
+                        if !std::mem::replace(&mut s.macs.layout_failed, true) {
+                            eprintln!("Couldn't arrange the sidebar there. It is tried again. {e:#}")
+                        }
+                    }
                 }
                 tx.instant()
             })
@@ -1269,17 +1500,26 @@ impl State {
     }
 
     fn leave(&mut self, gateway: Gateway, moved: &Moved) {
+        // This Mac's sidebar goes with the bots, and the one with their old ids waits for them here.
+        let before = crate::prefs::Layout::of(&self.prefs);
         self.rename_chats(moved);
+        let after = crate::prefs::Layout::of(&self.prefs);
         let name = gateway.name.clone();
         self.macs.leaving = None;
         self.macs.macs.clear();
         self.set_gateway(Some(gateway));
+        self.prefs.own_layout = Some(before);
+        after.put(&mut self.prefs);
+        (self.macs.layout_heard, self.macs.layout_seen) = (true, String::new());
+        self.save_prefs();
         self.notice = Some(self.macs.fault.take().unwrap_or_else(|| format!("{name} is the gateway now. This Mac uses its bots.")))
     }
 
     /// Runs the bots from now on. What came from the last gateway is here already, and it knows the way.
     pub fn become_gateway(&mut self) {
         let Some(old) = self.macs.gateway.clone() else { return };
+        // The sidebar it had from the old gateway is its own now, with the bots that came.
+        self.prefs.own_layout = None;
         self.start_over();
         self.macs.on = true;
         self.macs.macs = self.macs.server.as_ref().map(|s| s.saved().macs).unwrap_or_default();
@@ -1289,6 +1529,10 @@ impl State {
 
     /// Goes back to this Mac's own bots. Messages that still wait would be lost, so that is asked first.
     pub fn disconnect(&mut self) {
+        // This Mac's engine is busy with its own bots for a moment.
+        if self.is_busy_with_own() {
+            return;
+        }
         let waiting = self.macs.outbox.all.len();
         if waiting > 0 && !std::mem::replace(&mut self.macs.sure, true) {
             let messages = if waiting == 1 { "1 message hasn't".into() } else { format!("{waiting} messages haven't") };
@@ -1306,9 +1550,11 @@ impl State {
             server.close(server.port())
         }
         let old = self.macs.gateway.clone();
+        self.macs.migrating = None;
         // A Mac that uses another one doesn't pass its bots on.
         // Back on its own, its bots are nobody's old ones any more.
         let alone = gateway.is_none();
+        let gateway_now = gateway.clone();
         if let Err(e) = server.save(|saved| {
             (saved.on, saved.gateway) = (saved.on && alone, gateway);
             if alone {
@@ -1318,7 +1564,23 @@ impl State {
             self.macs.fault = Some(format!("{e:#}"));
             return;
         }
-        // The chats of a Mac that isn't used any more don't stay here.
+        // The chats of a Mac that isn't used any more don't stay here, and nor does its sidebar. This Mac's own
+        // waits while it uses another's, and comes back when it is on its own again.
+        self.macs.layout_heard = false;
+        self.macs.layout_unsent.store(false, Ordering::SeqCst);
+        self.macs.layout_base = crate::prefs::Layout::default();
+        match (&gateway_now, self.prefs.own_layout.take()) {
+            (Some(_), None) if old.is_none() => {
+                self.prefs.own_layout = Some(crate::prefs::Layout::of(&self.prefs));
+                crate::prefs::Layout::default().put(&mut self.prefs)
+            }
+            (Some(_), kept) => self.prefs.own_layout = kept,
+            (None, Some(own)) => own.put(&mut self.prefs),
+            (None, None) => {}
+        }
+        self.macs.layout_seen = crate::prefs::Layout::of(&self.prefs).digest();
+        self.save_prefs();
+        self.macs.stopping = self.engine.clone();
         self.start_over();
         if let Some(old) = old.filter(|old| self.macs.gateway.as_ref().is_none_or(|new| new.id != old.id)) {
             Kept::new(&self.macs.copies, &old.id, &old.name).delete();

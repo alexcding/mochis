@@ -23,7 +23,9 @@ There is no account to make and no server of ours. Mochis uses the logins of the
 - **Threads** off any reply, and **search** in one chat (⌘F) or in all of them (⌘K)
 - **Computer use**: bots work in your Mac's apps in the background, without taking your pointer or the window in front
 - Your **phone**: read chats, send messages, and answer questions and requests from its browser
-- **Several Macs**: one runs the bots, and the others show the same chats
+- **Marketplace** (⇧⌘M): agents, skills and apps from [OpenBot](https://github.com/openbot-hub/openbot)'s open catalog, and apps and skills of your own
+- **Language**: bots talk in your Mac's language, or the one you pick
+- **Several Macs**: one runs the bots, and the others show the same chats and sidebar
 - **Backups** in your iCloud Drive, which another Mac can restore
 - **Notifications** when a bot is done or needs you. Right-click a chat to mute it
 - **Rules** that answer a bot's requests for you: always ask, or never ask
@@ -108,7 +110,8 @@ One Mac is the gateway. It runs every bot, with its own tools, browser and files
 - When you disconnect, or are removed, or that Mac becomes the gateway, the folders in `~/Mochis` go to its Trash, with any hidden files you added there. The gateway keeps its own.
 - Another Mac can become the gateway. In its Settings, Macs, press **Switch** beside **Make this Mac the gateway**. It first copies every bot, chat, memory, setting and file, and shows how far it is. The bots take no messages meanwhile. The two change places only once every file has arrived, and if anything fails or you cancel, the old gateway stays the gateway.
 - The new gateway has to be signed in to the tools your bots use, because logins aren't copied. Your rules come along, and it keeps its own rules that ask, but not its own that allow something to every bot. Phones, backups and any third Mac have to be set up again on it. The old gateway keeps its version of the bots, unused, until it becomes the gateway again and they are replaced. If you disconnect it instead, it runs them again, with their routines paused.
-- A Mac that goes over to a gateway keeps its own bots. They come back when you disconnect.
+- A Mac that goes over to a gateway keeps its own bots. They come back when you disconnect. Settings, Macs offers to move what the gateway doesn't have yet: bots, with their chats, memory, files and skills, and the apps you added, with their keys. What moves stays on that Mac too, with its routines paused.
+- The sidebar is the same on every Mac: pins, sections, hidden, marked and starred chats. Which sections are folded and what is muted stay with each Mac.
 
 What each Mac stores, and where:
 

@@ -229,6 +229,11 @@ impl Drop for Helper {
     }
 }
 
+/// Whether a tool's settings are the ones Mochis gives the engine on each Mac.
+pub fn is_ours(config: &Value) -> bool {
+    config["args"][0] == FLAG
+}
+
 /// The engine's id of this tool server, if it has it. The engine makes up the id.
 fn ours(servers: &Value) -> Option<String> {
     let list = servers.as_array().or(servers["servers"].as_array())?;

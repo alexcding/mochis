@@ -266,19 +266,24 @@ impl State {
     }
 
     /// Makes the bot in the open form and opens its chat.
-    pub fn create_bot(&mut self) {
-        // Use the open bot's model, since that is the one the user last chose.
+    /// The model and effort for a new bot: the open bot's, since that is the one the user last chose, or else
+    /// the first of a tool that is signed in.
+    pub fn usual_model(&self) -> Option<(String, String)> {
         let current = self.open_bot().map(|b| (format!("{}/{}", b.provider, b.model), b.reasoning_effort.clone()));
         // A tool can be installed and signed out, and its models are listed all the same.
         let ready = |m: &&Model| self.providers.iter().any(|p| p.id == m.provider && p.state == "available");
-        let usual = self.choices().find(ready).or_else(|| self.choices().next()).map(|m| (format!("{}/{}", m.provider, m.id), m.default_reasoning_effort.clone()));
+        current.or_else(|| self.choices().find(ready).or_else(|| self.choices().next()).map(|m| (format!("{}/{}", m.provider, m.id), m.default_reasoning_effort.clone())))
+    }
+
+    pub fn create_bot(&mut self) {
+        let usual = self.usual_model();
         let Some(form) = self.bot_form() else { return };
         let name = form.name.text.trim().to_owned();
         if name.is_empty() || form.id.is_some() {
             return;
         }
         if form.model.is_empty() {
-            let Some((model, effort)) = current.or(usual) else {
+            let Some((model, effort)) = usual else {
                 return self.notice = Some("The engine hasn't listed any models yet. Try again in a moment.".into());
             };
             (form.model, form.effort) = (model, effort)
@@ -313,7 +318,7 @@ impl State {
 
     /// Saves what a bot may do. A session keeps the limits it started with, so tighter ones need a
     /// new session, and nothing is sent to the bot until it has one.
-    fn set_level(&mut self, id: &str, level: &str, new: bool) {
+    pub fn set_level(&mut self, id: &str, level: &str, new: bool) {
         let (id, wanted) = (id.to_owned(), level.to_owned());
         if level != "full" {
             self.settling.insert(id.clone());

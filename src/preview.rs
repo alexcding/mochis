@@ -198,6 +198,49 @@ pub const SCENES: &[Scene] = &[
         s.macs.moving = Some(crate::moving::sample());
         s.settings = Some(Pane::Macs)
     }),
+    ("macs-offer", |s| {
+        chat(s);
+        s.macs = crate::macs::sample_away();
+        s.macs.migrating = Some(crate::migrate::sample());
+        s.settings = Some(Pane::Macs)
+    }),
+    ("market-agents", |s| {
+        chat(s);
+        s.market.catalog = Some(std::sync::Arc::new(crate::market::sample()));
+        s.market.open = Some(crate::market::Kind::Agents)
+    }),
+    ("market-agent", |s| {
+        chat(s);
+        s.market.catalog = Some(std::sync::Arc::new(crate::market::sample()));
+        (s.market.open, s.market.picked) = (Some(crate::market::Kind::Agents), Some("research".into()))
+    }),
+    ("market-skill", |s| {
+        chat(s);
+        s.market.catalog = Some(std::sync::Arc::new(crate::market::sample()));
+        (s.market.open, s.market.picked) = (Some(crate::market::Kind::Skills), Some("meeting-actions".into()));
+        let first = s.bots[0].id.clone();
+        (s.market.has, s.market.ticked) = (Some(vec![]), vec![first])
+    }),
+    ("market-app", |s| {
+        chat(s);
+        s.market.catalog = Some(std::sync::Arc::new(crate::market::sample()));
+        (s.market.open, s.market.picked) = (Some(crate::market::Kind::Apps), Some("posthog".into()));
+        s.market.keys = vec![("token".into(), rune::TextEdit::new(""))]
+    }),
+    ("market-own-app", |s| {
+        chat(s);
+        s.market.catalog = Some(std::sync::Arc::new(crate::market::sample()));
+        s.market.open = Some(crate::market::Kind::Apps);
+        let text = |t: &str| rune::TextEdit::new(t);
+        s.market.custom = crate::market::Custom::App(crate::market::AppForm { local: true, name: text("Acme"), command: text("npx"), args: text("-y @acme/mcp"), pairs: vec![(text("ACME_KEY"), text("k1"))], ..Default::default() })
+    }),
+    ("market-own-skill", |s| {
+        chat(s);
+        s.market.catalog = Some(std::sync::Arc::new(crate::market::sample()));
+        s.market.open = Some(crate::market::Kind::Skills);
+        let first = s.bots[0].id.clone();
+        s.market.custom = crate::market::Custom::Skill(crate::market::SkillForm { written: true, name: rune::TextEdit::new("Weekly notes"), ticked: vec![first], ..Default::default() })
+    }),
     ("chat-away", |s| {
         chat(s);
         s.macs = crate::macs::sample_away();

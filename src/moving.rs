@@ -31,11 +31,11 @@ fn step(words: impl Into<String>) -> Step {
     Step { words: words.into(), part: None }
 }
 
-fn share(words: impl Into<String>, done: u64, all: u64) -> Step {
+pub fn share(words: impl Into<String>, done: u64, all: u64) -> Step {
     Step { words: words.into(), part: Some(if all == 0 { 1.0 } else { (done as f32 / all as f32).min(1.0) }) }
 }
 
-fn mb(bytes: u64) -> String {
+pub fn mb(bytes: u64) -> String {
     match bytes as f64 / 1e6 {
         n if n < 10.0 => format!("{n:.1}"),
         n => format!("{n:.0}"),
@@ -77,24 +77,29 @@ pub struct Moved {
 }
 
 /// This Mac's own engine, for as long as the move goes on.
-struct Own {
+pub struct Own {
     engine: Engine,
-    api: Api,
+    pub api: Api,
 }
 
 impl Own {
     fn start(order: &Order) -> Result<Self> {
+        Self::start_on(&order.engine, &order.paths)
+    }
+
+    pub fn start_on(engine: &Engine, paths: &Paths) -> Result<Self> {
+        let own = engine.clone();
         let (send, get) = mpsc::channel();
-        let (engine, paths, failed) = (order.engine.clone(), order.paths.clone(), send.clone());
+        let (engine, paths, failed) = (engine.clone(), paths.clone(), send.clone());
         std::thread::spawn(move || {
             let report = |phase| if let Phase::Failed(why) = phase { failed.send(Err(anyhow!("{why}"))).ok(); };
             engine.supervise(&paths, report, move |api, _: &dyn Fn() -> bool| _ = send.send(Ok(api)))
         });
         let answer = get.recv_timeout(Duration::from_secs(120)).context("It took too long to start").and_then(|api| api);
         match answer {
-            Ok(api) => Ok(Self { engine: order.engine.clone(), api }),
+            Ok(api) => Ok(Self { engine: own, api }),
             Err(e) => {
-                order.engine.stop();
+                own.stop();
                 Err(e.context("The engine on this Mac didn't start"))
             }
         }
@@ -108,7 +113,7 @@ impl Drop for Own {
 }
 
 /// Deletes bots and groups by id, and says which are still there.
-fn sweep(api: &Api, ids: &[String]) -> Result<Vec<String>> {
+pub fn sweep(api: &Api, ids: &[String]) -> Result<Vec<String>> {
     let has = || -> Result<(Vec<String>, Vec<String>)> {
         let of = |id: &String| ids.contains(id);
         let groups = api.get::<Vec<Channel>>("/v1/channels")?.into_iter().map(|c| c.id).filter(of).collect();
@@ -182,7 +187,7 @@ fn run(o: &Order, on: &AtomicBool, tell: &dyn Fn(Step)) -> Result<Moved> {
     let mut back = Back::default();
     if !bots.is_empty() {
         tell(step(format!("{there} is packing its bots")));
-        let export = backup::export(&theirs, &bots.iter().map(|b| b.id.clone()).collect::<Vec<_>>())?;
+        let export = backup::export(&theirs, &bots.iter().map(|b| b.id.clone()).collect::<Vec<_>>(), true)?;
         let (mut at, mut done) = (0, 0);
         let next = || {
             still()?;
@@ -195,7 +200,7 @@ fn run(o: &Order, on: &AtomicBool, tell: &dyn Fn(Step)) -> Result<Moved> {
             (at, done) = (at + 1, done + bytes.len() as u64);
             Ok(Some(bytes))
         };
-        let taken = backup::take_in(&own.api, export.size, &export.sha256, next);
+        let taken = backup::take_in(&own.api, export.size, &export.sha256, true, next);
         export.done(&theirs);
         back = taken?
     }
@@ -247,6 +252,9 @@ fn rename(prefs: &mut Prefs, moved: &Moved) {
             id.clone_from(new)
         }
     };
+    for (id, _) in &mut prefs.origins {
+        new(id)
+    }
     let lists = [&mut prefs.pinned, &mut prefs.hidden, &mut prefs.marked, &mut prefs.unsuggested, &mut prefs.muted];
     lists.into_iter().flatten().chain(prefs.sections.iter_mut().flat_map(|s| &mut s.chats)).for_each(new);
     for path in &mut prefs.starred {
@@ -305,7 +313,7 @@ impl State {
 
     /// Whether the bots are being moved to another Mac, or to this one. Nothing can be sent meanwhile.
     pub fn is_moving(&self) -> bool {
-        self.macs.moving.is_some() || self.macs.leaving.is_some()
+        self.macs.moving.is_some() || self.macs.leaving.is_some() || self.is_migrating()
     }
 
     /// Brings everything from the gateway to this Mac, and then makes this one the gateway.

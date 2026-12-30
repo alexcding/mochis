@@ -64,12 +64,15 @@ impl Paths {
     pub fn log(&self) -> PathBuf {
         self.root.join("engine.log")
     }
-    /// Where the computer-use helper listens.
+    /// Where the Marketplace's files are kept.
+    pub fn market(&self) -> PathBuf {
+        self.root.join("market")
+    }
     /// Where the engine makes the bots' workspaces.
     pub fn workspaces(&self) -> PathBuf {
         self.root.join("agents")
     }
-
+    /// Where the computer-use helper listens.
     pub fn computer(&self) -> PathBuf {
         self.root.join("computer-use.sock")
     }
@@ -297,6 +300,18 @@ impl Engine {
             // SAFETY: kill only sends a signal. The pid is our own unreaped child.
             unsafe { libc::kill(pid, signal) };
         }
+    }
+
+    /// Waits until the engine has exited, if it runs. Says whether it has.
+    pub fn wait_gone(&self, patience: Duration) -> bool {
+        let start = Instant::now();
+        while self.pid.load(Ordering::SeqCst) > 0 {
+            if start.elapsed() > patience {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
     }
 
     /// Asks the engine to finish, and ends it if it takes too long.

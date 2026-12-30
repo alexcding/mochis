@@ -320,10 +320,12 @@ pub struct Export {
     pub chunks: Vec<String>,
 }
 
-pub fn export(api: &Api, bots: &[String]) -> Result<Export> {
+/// `whole` also takes the groups' chats and the settings of the whole engine, which only an engine of its own
+/// should take in.
+pub fn export(api: &Api, bots: &[String], whole: bool) -> Result<Export> {
     let body = json!({
         "agentIds": bots, "includeFiles": true, "includeSettings": true, "includeHistory": true,
-        "includeChannelMessages": true, "includeServerPreferences": true,
+        "includeChannelMessages": whole, "includeServerPreferences": whole,
     });
     api.slow_post("/v1/instance-transfer-large/export/begin", body, LONG)
 }
@@ -343,7 +345,7 @@ impl Export {
 
 fn make(api: &Api, mut order: Order) -> Result<DateTime<Utc>> {
     let (folder, me) = (order.place.join(&order.saved.mac), order.me());
-    let export = export(api, &order.bots)?;
+    let export = export(api, &order.bots, true)?;
     (order.label.size, order.label.sha256) = (export.size, export.sha256.clone());
     let sealed = || -> Result<()> {
         fs::remove_file(&order.draft).ok();
@@ -393,12 +395,13 @@ struct Restored {
 fn restore(api: &Api, file: &Path, code: &str) -> Result<Restored> {
     let mut copy = Opener::new(BufReader::new(File::open(file).context("Couldn't open the backup")?), code)?;
     let label: Label = serde_json::from_slice(&copy.part()?.unwrap_or_default())?;
-    let back = take_in(api, label.size, &label.sha256, || copy.part())?;
+    let back = take_in(api, label.size, &label.sha256, true, || copy.part())?;
     Ok(Restored { label, back })
 }
 
 /// Gives the engine what another one wrote, part by part, and has it make those bots.
-pub fn take_in(api: &Api, size: u64, sha256: &str, mut next: impl FnMut() -> Result<Option<Vec<u8>>>) -> Result<Back> {
+/// `whole` also takes the settings of the whole engine, in place of the ones it has.
+pub fn take_in(api: &Api, size: u64, sha256: &str, whole: bool, mut next: impl FnMut() -> Result<Option<Vec<u8>>>) -> Result<Back> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Upload {
@@ -460,7 +463,7 @@ pub fn take_in(api: &Api, size: u64, sha256: &str, mut next: impl FnMut() -> Res
     let known: HashSet<String> = api.get::<Vec<Channel>>("/v1/channels")?.into_iter().map(|c| c.id).collect();
     let preview: Preview = api.slow_post("/v1/instance-transfer-chunks/upload/finish", json!({"uploadId": upload.upload_id}), LONG)?;
     let keys: Vec<&str> = preview.agents.iter().map(|a| a.key.as_str()).collect();
-    let body = json!({"token": preview.token, "keys": keys, "includeSettings": true, "includeServerPreferences": true, "timezone": time_zone()});
+    let body = json!({"token": preview.token, "keys": keys, "includeSettings": true, "includeServerPreferences": whole, "timezone": time_zone()});
     let applied: Applied = api.slow_post("/v1/instance-transfer-full-copy/apply", body, LONG)?;
     let came = keys.iter().filter(|key| !applied.skipped.iter().any(|s| s.key == **key));
     let bots = came.zip(&applied.agents).map(|(old, new)| ((*old).to_owned(), new.agent_id.clone())).collect();

@@ -14,8 +14,11 @@ mod find;
 mod forms;
 mod keep;
 mod mac;
+mod language;
 mod macs;
 mod motion;
+mod market;
+mod migrate;
 mod moving;
 mod outbox;
 mod phone;
@@ -54,10 +57,11 @@ fn shortcut(keys: &str) -> Shortcut {
 type Command = (&'static str, &'static str, &'static str, fn(&mut State, &mut Tx));
 
 /// The menu bar's commands: menu, title, keys, and what each does.
-const COMMANDS: [Command; 23] = [
+const COMMANDS: [Command; 24] = [
     ("File", "New Bot", "cmd+n", |s, _| s.new_bot()),
     ("File", "New Group Chat", "cmd+shift+n", |s, _| s.new_group()),
     ("File", "Settings…", "cmd+,", |s, _| s.open_settings(Pane::General)),
+    ("File", "Marketplace…", "cmd+shift+m", |s, _| s.open_market()),
     ("View", "Jump to…", "cmd+k", |s, tx| if !s.bots.is_empty() {
         s.jump = Some(Default::default());
         tx.focus_when_shown("jump-text", false)
@@ -431,6 +435,86 @@ mod tests {
     }
 
     #[test]
+    fn the_marketplace_lists_searches_and_opens() {
+        let mut window = window("market-agents", false);
+        assert!(window.find("listing-research").is_some() && window.find("listing-ops").is_some() && window.find("chip-all").is_some());
+        window.update(|s, _| s.market.query = rune::TextEdit::new("digest"));
+        window.frame(0.016);
+        assert!(window.find("listing-ops").is_some() && window.find("listing-research").is_none());
+        window.click("listing-ops");
+        window.frame(0.016);
+        assert_eq!(window.state.market.picked.as_deref(), Some("ops"));
+        assert!(window.find("market-add").is_some());
+        window.click("market-back");
+        window.frame(0.016);
+        window.click("market-apps");
+        window.frame(0.016);
+        assert_eq!(window.state.market.open, Some(market::Kind::Apps));
+        window.click("close-market");
+        window.frame(0.016);
+        assert!(window.state.market.open.is_none());
+        let mut window = window_of("market-skill");
+        window.click("skill-bot-0");
+        window.frame(0.016);
+        assert!(window.state.market.ticked.is_empty(), "unticked");
+    }
+
+    /// Every page of the Marketplace starts at the same place: the list, each kind's page, and the forms.
+    #[test]
+    fn the_marketplace_pages_start_in_one_place() {
+        let start = |scene: &str, key: &str| {
+            let mut window = window(scene, false);
+            window.frame(0.016);
+            let (at, _) = window.presented(key).unwrap_or_else(|| panic!("{scene} has no {key}"));
+            let (head, _) = window.presented("market-head").unwrap();
+            (at[0], at[1], head[1])
+        };
+        // Long words wrap inside their card instead of running past it.
+        let mut agent = window("market-agent", false);
+        agent.update(|s, _| {
+            let mut c = market::sample();
+            c.agents[0].description = "You are Research Desk. ".repeat(40);
+            s.market.catalog = Some(std::sync::Arc::new(c))
+        });
+        agent.frame(0.016);
+        let (text, _) = agent.presented("agent-words-text").unwrap();
+        let (detail, _) = agent.presented("market-detail").unwrap();
+        assert!(text[0] + text[2] <= detail[0] + detail[2] + 0.5 && text[3] > 60.0, "the instructions wrap: {text:?} in {detail:?}");
+        assert!(window("market-agents", false).find("market-github").is_some() && window("market-agent", false).find("market-github").is_none(), "the note is on the list only");
+        let list = start("market-agents", "market-list");
+        for (scene, key) in [("market-agent", "market-detail"), ("market-skill", "market-detail"), ("market-app", "market-detail"), ("market-own-app", "own-form"), ("market-own-skill", "own-form")] {
+            let page = start(scene, key);
+            assert_eq!((page.0, page.2), (list.0, list.2), "{scene} lines up on the left and its top row is in the same place");
+            // The list has the chips above it; a page doesn't, so it starts higher, at the same place on each.
+            assert_eq!(page.1, start("market-agent", "market-detail").1, "{scene} starts at the same height");
+        }
+    }
+
+    fn window_of(scene: &str) -> Runtime<State> {
+        window(scene, false)
+    }
+
+    #[test]
+    fn what_to_move_is_picked_on_the_card() {
+        let mut window = window("macs-offer", false);
+        // One quiet button, until it is pressed.
+        assert!(window.find("migrate-review").is_some() && window.find("migrate-offer").is_none() && window.find("check-own").is_none());
+        window.click("migrate-review");
+        window.frame(0.016);
+        assert!(window.find("migrate-offer").is_some() && window.find("migrate-review").is_none());
+        window.click("offer-2");
+        window.frame(0.016);
+        let taken = |w: &Runtime<State>| w.state.macs.migrating.as_ref().map(|m| (m.offer.bots.iter().map(|b| b.take).collect::<Vec<_>>(), m.offer.servers[0].take));
+        assert_eq!(taken(&window), Some((vec![true, true], false)));
+        window.click("offer-0");
+        window.frame(0.016);
+        assert_eq!(taken(&window), Some((vec![false, true], false)));
+        window.click("migrate-not-now");
+        window.frame(0.016);
+        assert!(window.state.macs.migrating.is_none() && window.find("check-own").is_some());
+    }
+
+    #[test]
     fn a_theme_is_picked_from_its_list() {
         let mut window = window("settings", false);
         for (at, theme) in [(2, prefs::Theme::Dark), (1, prefs::Theme::Light), (0, prefs::Theme::System)] {
@@ -527,7 +611,7 @@ mod tests {
             assert_eq!(left(&window), from);
             window.click("toggle-sidebar");
             window.frame(1.0 / 60.0);
-            let seen = |window: &Runtime<State>| ["toggle-sidebar", "settings-row", "chat-a", "chat-l"].map(|key| window.presented(key).unwrap().0);
+            let seen = |window: &Runtime<State>| ["toggle-sidebar", "market", "chat-a", "chat-l"].map(|key| window.presented(key).unwrap().0);
             let places = seen(&window);
             let mut last = left(&window);
             for _ in 0..12 {
@@ -784,12 +868,17 @@ mod tests {
     type Check = fn(&State) -> bool;
 
     /// Draws until something has happened, and fails with what the engine says if it doesn't.
-    fn wait(window: &mut Runtime<State>, what: &str, done: Check) {
+    fn wait(window: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
+        wait_for(window, what, 25, done)
+    }
+
+    /// The same, for something that takes longer.
+    fn wait_for(window: &mut Runtime<State>, what: &str, patience: u64, done: impl Fn(&State) -> bool) {
         use std::time::{Duration, Instant};
         let start = Instant::now();
         while !done(&window.state) {
             let s = &window.state;
-            if start.elapsed() > Duration::from_secs(25) {
+            if start.elapsed() > Duration::from_secs(patience) {
                 let tail = |page: &types::Page| {
                     let last: Vec<_> = page.messages.iter().rev().take(2).map(|m| (&m.item_type, &m.status, &m.text)).collect();
                     format!("revision {} active {:?} {last:?}", page.revision, page.active_turn_id)
@@ -909,6 +998,271 @@ mod tests {
 
     /// A second Mac uses the bots of the first one: it chats, reads a file and watches the browser there.
     /// Then it is removed, and has its own bots again. Uses a little of the user's Claude plan.
+    /// The real Marketplace, from GitHub: an agent comes with its skills and routines, a skill goes on a bot
+    /// and off again, and apps connect. Uses a little of the user's Claude plan, for the first bot.
+    #[test]
+    #[ignore = "needs the engine and an account"]
+    fn the_marketplace_adds_for_real() {
+        let mut window = live_window();
+        let api = window.state.link.as_ref().unwrap().api.clone();
+        window.update(|s, _| s.show_market(market::Kind::Agents));
+        wait_for(&mut window, "the listing came", 120, |s| s.market.catalog.is_some() || s.market.fault.is_some());
+        let catalog = window.state.market.catalog.clone().unwrap_or_else(|| panic!("{:?}", window.state.market.fault));
+        assert!(catalog.agents.len() >= 20 && catalog.skills.len() >= 40 && catalog.apps.len() >= 200, "{} {} {}", catalog.agents.len(), catalog.skills.len(), catalog.apps.len());
+        assert!(catalog.skills.iter().all(|s| !s.name.is_empty() && !s.description.is_empty()));
+
+        // An agent with skills and a routine.
+        let agent = catalog.agents.iter().find(|a| !a.skills.is_empty() && !a.routines.is_empty()).unwrap().clone();
+        let slug = agent.slug.clone();
+        window.update(move |s, _| s.pick_listing(Some(slug)));
+        window.frame(0.016);
+        window.click("market-add");
+        let name = agent.name.clone();
+        wait_for(&mut window, "the agent is a bot", 60, move |s| s.market.fault.is_some() || (s.market.open.is_none() && s.bots.iter().any(|b| b.name == name)));
+        assert!(window.state.market.fault.is_none(), "{:?} {:?}", window.state.market.fault, window.state.market.busy);
+        let bot = window.state.bots.iter().find(|b| b.name == agent.name).unwrap().clone();
+        let has = market::skills_of(&api, &bot.id).unwrap();
+        assert!(agent.skills.iter().all(|s| has.contains(s)), "{has:?}");
+        let routines: Vec<serde_json::Value> = api.get(&format!("/v1/agents/{}/routines", api::encode(&bot.id))).unwrap();
+        assert_eq!(routines.len(), agent.routines.len());
+        let listed: Vec<types::Bot> = api.get("/v1/agents").unwrap();
+        assert_eq!(listed.iter().find(|b| b.id == bot.id).map(|b| b.title.as_str()), Some(agent.title.as_str()));
+        let skill_file = std::path::Path::new(&bot.workspace_path).join(".claude/skills").join(&agent.skills[0]);
+        assert!(skill_file.join("SKILL.md").is_file() && skill_file.join("LICENSE.txt").is_file() && skill_file.join("NOTICE.txt").is_file());
+
+        // A skill on the first bot, and off again.
+        let first = window.state.bots.iter().find(|b| b.name == "Bot").unwrap().id.clone();
+        let skill = catalog.skills.iter().find(|s| !agent.skills.contains(&s.slug)).unwrap().slug.clone();
+        let (open, slug) = (skill.clone(), skill.clone());
+        window.update(move |s, _| {
+            s.show_market(market::Kind::Skills);
+            s.pick_listing(Some(open))
+        });
+        wait(&mut window, "the bots' skills are known", |s| s.market.has.is_some());
+        let id = first.clone();
+        window.update(move |s, _| {
+            s.tick_bot(&id);
+            s.save_skill(&slug)
+        });
+        wait_for(&mut window, "it is saved", 60, |s| s.market.busy.is_none() && s.market.has.as_ref().is_some_and(|h| !h.is_empty()));
+        assert!(market::skills_of(&api, &first).unwrap().contains(&skill), "{:?}", window.state.market.fault);
+        let (id, slug) = (first.clone(), skill.clone());
+        window.update(move |s, _| {
+            s.tick_bot(&id);
+            s.save_skill(&slug)
+        });
+        wait_for(&mut window, "it is taken off", 60, |s| s.market.busy.is_none() && s.market.has.as_ref().is_some_and(|h| h.is_empty()));
+        assert!(!market::skills_of(&api, &first).unwrap().contains(&skill));
+
+        // An app with no sign-in, and one with a browser sign-in.
+        let open = catalog.apps.iter().find(|a| a.access() == market::Access::Open && a.server["transport"] == "http").unwrap().clone();
+        let slug = open.slug.clone();
+        window.update(move |s, _| {
+            s.show_market(market::Kind::Apps);
+            s.pick_listing(Some(slug.clone()));
+            s.connect_app(&slug)
+        });
+        let app = open.clone();
+        wait_for(&mut window, "the app is connected", 30, move |s| s.market.busy.is_none() && s.market.servers.iter().any(|c| app.is(c)));
+        let slug = open.slug.clone();
+        window.update(move |s, _| s.disconnect_app(&slug));
+        let app = open.clone();
+        wait_for(&mut window, "and disconnected", 30, move |s| !s.market.servers.iter().any(|c| app.is(c)));
+        window.update(|s, _| {
+            s.pick_listing(Some("notion".into()));
+            s.connect_app("notion")
+        });
+        wait_for(&mut window, "its sign-in page shows", 40, |s| s.market.open.is_none() && s.panel == state::Panel::Screen && s.notice.as_deref().is_some_and(|n| n.contains("Sign in to Notion")));
+        api.post::<serde_json::Value>("/v1/admin/mcp-servers/sign-in/cancel", serde_json::json!({"url": "https://mcp.notion.com/mcp"})).ok();
+
+        // An app of one's own, from a pasted config, and taken away again.
+        window.update(|s, _| {
+            s.show_market(market::Kind::Apps);
+            s.add_own();
+            s.own_app_mut().unwrap().paste = rune::TextEdit::new(r#"{"mcpServers": {"Pears": {"command": "/bin/cat", "args": ["--pears"]}}}"#);
+            s.fill_pasted();
+            s.connect_own()
+        });
+        let own = |s: &State| s.market.servers.iter().find(|c| c["command"] == "/bin/cat" && c["args"][0] == "--pears").and_then(|c| c["id"].as_str().map(str::to_owned));
+        wait_for(&mut window, "the own app is a tool", 30, move |s| s.market.busy.is_none() && own(s).is_some());
+        assert!(matches!(window.state.market.custom, market::Custom::None), "{:?}", window.state.market.fault);
+        window.frame(0.016);
+        let id = own(&window.state).unwrap();
+        assert!(window.find(&format!("own-app-{id}")).is_some(), "it shows under Your own");
+        window.update(move |s, _| s.remove_own(&id));
+        wait_for(&mut window, "the own app is gone", 30, move |s| own(s).is_none());
+
+        // A skill written here, and one from GitHub, on the first bot and off again.
+        let id = first.clone();
+        window.update(move |s, _| {
+            s.show_market(market::Kind::Skills);
+            s.add_own();
+            let form = s.own_skill_mut().unwrap();
+            (form.written, form.ticked) = (true, vec![id]);
+            (form.name, form.about, form.words) = (rune::TextEdit::new("Pear Counter"), rune::TextEdit::new("Use when asked to count pears"), rune::TextEdit::new("Count the pears."));
+            s.save_own_skill()
+        });
+        wait_for(&mut window, "the written skill is on the bot", 30, |s| s.market.busy.is_none() && s.market.skills_on.as_ref().is_some_and(|on| on.contains_key("pear-counter")));
+        window.update(|s, _| s.remove_own_skill("pear-counter"));
+        wait_for(&mut window, "and off", 30, |s| s.market.skills_on.as_ref().is_some_and(|on| !on.contains_key("pear-counter")));
+        let id = first.clone();
+        window.update(move |s, _| {
+            s.add_own();
+            let form = s.own_skill_mut().unwrap();
+            (form.link, form.ticked) = (rune::TextEdit::new("https://github.com/anthropics/skills/tree/main/skills/internal-comms"), vec![id]);
+            s.find_own_skill()
+        });
+        wait_for(&mut window, "the GitHub skill is found", 60, |s| s.market.busy.is_none() && (s.market.fault.is_some() || matches!(&s.market.custom, market::Custom::Skill(f) if f.found.is_some())));
+        let market::Custom::Skill(form) = &window.state.market.custom else { panic!("{:?}", window.state.market.fault) };
+        let found = form.found.clone().unwrap_or_else(|| panic!("{:?}", window.state.market.fault));
+        assert!(found.files.iter().any(|(n, _)| n == "SKILL.md") && found.files.iter().any(|(n, _)| n.starts_with("examples/")), "{:?}", found.files.iter().map(|f| &f.0).collect::<Vec<_>>());
+        let slug = found.slug.clone();
+        window.update(|s, _| s.save_own_skill());
+        let wanted = slug.clone();
+        wait_for(&mut window, "the GitHub skill is on the bot", 30, move |s| s.market.busy.is_none() && s.market.skills_on.as_ref().is_some_and(|on| on.contains_key(&wanted)));
+        assert!(market::skills_of(&api, &first).unwrap().contains(&slug));
+        let gone = slug.clone();
+        window.update(move |s, _| s.remove_own_skill(&gone));
+        wait_for(&mut window, "and off again", 30, move |s| s.market.skills_on.as_ref().is_some_and(|on| !on.contains_key(&slug)));
+        window.state.engine.stop()
+    }
+
+    /// A Mac with a bot and a tool of its own connects to a gateway, and moves them there. Then nothing is offered
+    /// again, and its own bot is back when it disconnects. Uses a little of the user's Claude plan.
+    #[test]
+    #[ignore = "needs the engine and an account"]
+    fn own_bots_move_to_the_gateway() {
+        use state::Pane;
+        let root = std::path::PathBuf::from(std::env::var_os("BOTS_DATA").expect("set BOTS_DATA, so this stays out of your own data"));
+        let second = root.join("second");
+        std::fs::create_dir_all(&second).unwrap();
+
+        // The second Mac first, on its own: its first bot, in a section, with a file and a tool.
+        // SAFETY: nothing else reads it yet.
+        unsafe { std::env::set_var("BOTS_DATA", &second) };
+        let mut other = app().headless_runtime_with_on_ready((1120.0, 900.0), Env::default());
+        wait(&mut other, "its own first bot replied", |s| {
+            s.ready() && s.bots.len() == 1 && s.turns.is_empty() && s.page.messages.iter().any(|m| m.author != "user" && !m.text.is_empty())
+        });
+        let own = other.state.bots[0].clone();
+        let origin = prefs::origin_of(&other.state.prefs.origins, &own.id).expect("a Mochis id").to_owned();
+        std::fs::write(std::path::Path::new(&own.workspace_path).join("plum.txt"), "damson").unwrap();
+        let id = own.id.clone();
+        other.update(move |s, _| {
+            s.prefs.sections.push(prefs::Section { name: "Mine".into(), chats: vec![id], closed: false });
+            s.save_prefs()
+        });
+        let tool = serde_json::json!({"config": {"id": "", "name": "Plums", "transport": "stdio", "enabled": false, "command": "/bin/cat", "args": ["--plums"],
+            "env": [], "envPassthrough": [], "workingDirectory": "", "url": "", "headers": []}});
+        other.state.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/mcp-servers/save", tool).unwrap();
+        // An app with a key, a skill added in Mochis, one the user made by hand, and something the bot downloaded.
+        let keyed = serde_json::json!({"config": {"id": "", "name": "Damsons", "transport": "http", "enabled": false, "command": "", "args": [],
+            "env": [], "envPassthrough": [], "workingDirectory": "", "url": "https://damsons.invalid/mcp", "headers": [{"key": "Authorization", "value": "Bearer plum-key"}]}});
+        other.state.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/mcp-servers/save", keyed).unwrap();
+        let folder = std::path::Path::new(&own.workspace_path);
+        let written = market::written_skill("Pear notes", "Use when the user talks about pears.", "Count the pears.").unwrap();
+        market::place_own(folder.parent().unwrap(), folder, &written.slug, Some(&written.files)).unwrap();
+        std::fs::create_dir_all(folder.join(".agents/skills/handmade")).unwrap();
+        std::fs::write(folder.join(".agents/skills/handmade/SKILL.md"), "---\nname: handmade\ndescription: Made by hand.\n---\nHello.\n").unwrap();
+        std::fs::create_dir_all(folder.join("Downloads")).unwrap();
+        std::fs::write(folder.join("Downloads/report.csv"), "plums,3\n").unwrap();
+
+        // SAFETY: as above.
+        unsafe { std::env::set_var("BOTS_DATA", &root) };
+        let mut gateway = live_window();
+        gateway.update(|s, _| s.open_settings(Pane::Macs));
+        gateway.frame(0.016);
+        gateway.click("macs-on");
+        gateway.frame(0.016);
+        let code = gateway.state.macs.code.clone().expect("a code to copy");
+        let place = std::env::var("BOTS_PLACE").unwrap_or("127.0.0.1".into());
+        let code = format!("{}@{place}", code.split_once('@').unwrap().0);
+        other.update(move |s, _| {
+            s.open_settings(Pane::Macs);
+            s.macs.invitation = rune::TextEdit::new(code)
+        });
+        other.frame(0.016);
+        other.click("join-gateway");
+        wait_for(&mut other, "what it has is offered", 90, |s| s.macs.migrating.as_ref().is_some_and(|m| m.step.is_none()));
+        let offer = other.state.macs.migrating.as_ref().unwrap().offer.clone();
+        assert_eq!(offer.bots.iter().map(|b| (b.id.as_str(), b.origin.as_str(), b.changed)).collect::<Vec<_>>(), [(own.id.as_str(), origin.as_str(), false)]);
+        let mut tools = offer.servers.iter().map(|t| (t.name.as_str(), t.needs.is_none())).collect::<Vec<_>>();
+        tools.sort();
+        assert_eq!(tools, [("Damsons", true), ("Plums", true)], "and not Mochis's own tool");
+        wait(&mut other, "the gateway's bot shows", |s| s.phase == Phase::Ready && s.bots.len() == 1 && s.bots[0].id == gateway.state.bots[0].id);
+        other.click("migrate-review");
+        other.frame(0.016);
+        other.click("migrate-go");
+        wait_for(&mut other, "it moved", 180, |s| s.macs.migrating.is_none() && s.notice.as_deref().is_some_and(|n| n.starts_with("Moved 1 bot and 2 tools to ")));
+
+        let came = |s: &State| s.prefs.origins.iter().find(|(_, o)| *o == origin).map(|(id, _)| id.clone());
+        wait(&mut gateway, "the bot came with its Mochis id and section", |s| {
+            s.bots.len() == 2 && came(s).is_some_and(|id| s.bot(&id).is_some() && s.prefs.sections.iter().any(|x| x.name == "Mine" && x.chats == [id.clone()]))
+        });
+        let new = gateway.state.bot(&came(&gateway.state).unwrap()).unwrap().clone();
+        let there = std::path::Path::new(&new.workspace_path);
+        let read = |name: &str| std::fs::read_to_string(there.join(name)).unwrap_or_else(|e| panic!("{name} came along: {e}"));
+        assert_eq!(read("plum.txt"), "damson");
+        assert_eq!(read("Downloads/report.csv"), "plums,3\n");
+        assert!(read(&format!(".claude/skills/{}/SKILL.md", written.slug)).contains("Count the pears.") && there.join(format!(".agents/skills/{}/.mochis-market", written.slug)).is_file(), "its skill came, still one Mochis can take off");
+        assert!(read(".agents/skills/handmade/SKILL.md").contains("Made by hand."));
+        let tools = gateway.state.link.as_ref().unwrap().api.get::<serde_json::Value>("/v1/mcp-servers").unwrap().to_string();
+        assert!(tools.contains("--plums") && tools.matches("\"Plums\"").count() == 1, "{tools}");
+        assert!(tools.contains("plum-key") && tools.matches("\"Damsons\"").count() == 1, "the app came with its key: {tools}");
+        wait(&mut other, "the second Mac shows it too", |s| s.bots.len() == 2 && s.prefs.sections.iter().any(|x| x.name == "Mine" && x.chats == [new.id.clone()]));
+
+        // What is there already isn't offered again.
+        other.update(|s, _| {
+            s.notice = None;
+            s.check_own()
+        });
+        wait_for(&mut other, "nothing is left to move", 90, |s| s.macs.migrating.is_none() && s.notice.as_deref().is_some_and(|n| n.ends_with("has everything this Mac has.")));
+
+        other.update(|s, _| s.set_gateway(None));
+        wait_for(&mut other, "its own bot is back", 60, |s| s.is_gateway() && s.phase == Phase::Ready && s.bots.len() == 1 && s.bots[0].id == own.id);
+        assert_eq!(other.state.prefs.sections.iter().map(|x| (x.name.as_str(), x.chats.clone())).collect::<Vec<_>>(), [("Mine", vec![own.id.clone()])]);
+
+        // A chat with it here that the gateway doesn't have makes it worth moving again, as a second bot.
+        other.update(|s, _| s.settings = None);
+        say(&mut other, "Say only: pear.".into());
+        wait(&mut other, "it answers here", |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.text.to_lowercase().contains("pear")));
+        gateway.update(|s, _| s.open_settings(Pane::Macs));
+        gateway.frame(0.016);
+        let code = gateway.state.macs.code.clone().expect("a new code");
+        let code = format!("{}@{place}", code.split_once('@').unwrap().0);
+        other.update(move |s, _| {
+            s.open_settings(Pane::Macs);
+            s.macs.invitation = rune::TextEdit::new(code);
+            s.join_gateway()
+        });
+        wait_for(&mut other, "it is offered again", 90, |s| s.macs.migrating.as_ref().is_some_and(|m| m.step.is_none()));
+        let offer = other.state.macs.migrating.as_ref().unwrap().offer.clone();
+        assert_eq!(offer.bots.iter().map(|b| (b.id.as_str(), b.changed)).collect::<Vec<_>>(), [(own.id.as_str(), true)]);
+        assert!(offer.servers.is_empty());
+        other.state.engine.stop();
+        gateway.state.engine.stop()
+    }
+
+    /// The bots hear the Mac's language, then the one picked, and answer in it. Uses a little of the user's
+    /// Claude plan.
+    #[test]
+    #[ignore = "needs the engine and an account"]
+    fn the_bots_talk_in_the_language_picked() {
+        let mut window = live_window();
+        let rules = |w: &Runtime<State>| w.state.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/admin/host/shared-instructions", serde_json::json!({})).unwrap();
+        let mac = language::line(language::system());
+        wait(&mut window, "the Mac's language is told", |s| s.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/admin/host/shared-instructions", serde_json::json!({})).is_ok_and(|r| r["rules"].as_str() == Some(mac.as_str())));
+        window.update(|s, _| s.set_language("fr"));
+        wait(&mut window, "French is told", |s| {
+            s.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/admin/host/shared-instructions", serde_json::json!({})).is_ok_and(|r| r["enabled"] == true && r["rules"].as_str().is_some_and(|t| t.contains("French") && t.matches("Language: ").count() == 1))
+        });
+        say(&mut window, "Name one fruit, in one word.".into());
+        wait(&mut window, "it answers in French", |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && !m.text.is_empty()));
+        let answer = window.state.page.messages.last().unwrap().text.to_lowercase();
+        assert!(["pomme", "banane", "fraise", "orange", "poire", "cerise", "mangue", "raisin", "ananas", "kiwi", "pêche", "citron"].iter().any(|f| answer.contains(f)), "{answer} {}", rules(&window));
+        window.state.engine.stop()
+    }
+
     #[test]
     #[ignore = "needs the engine and an account"]
     fn two_macs() {
@@ -931,7 +1285,9 @@ mod tests {
         let code = format!("{}@{place}", code.split_once('@').unwrap().0);
 
         // Without this the second Mac would make a bot of its own.
-        prefs::Prefs { started: true, ..Default::default() }.write(&second.join("window.json")).unwrap();
+        // Its own section waits while it uses the other Mac's bots.
+        let mine = prefs::Section { name: "Mine".into(), ..Default::default() };
+        prefs::Prefs { started: true, sections: vec![mine], ..Default::default() }.write(&second.join("window.json")).unwrap();
         // SAFETY: the threads that go on from here only wait.
         unsafe { std::env::set_var("BOTS_DATA", &second) };
         let mut other = app().headless_runtime_with_on_ready((1120.0, 900.0), Env::default());
@@ -946,6 +1302,28 @@ mod tests {
         wait(&mut other, "the first Mac's bot shows", |s| !s.is_gateway() && s.phase == Phase::Ready && s.bots.len() == 1 && s.ready());
         wait(&mut gateway, "the first Mac lists it", |s| s.macs.macs.len() == 1);
         assert_ne!(gateway.state.macs.code.as_deref().map(|c| c.split_once('@').unwrap().0.to_owned()), None, "the next Mac gets a new code");
+
+        // The sidebar is the same on both, whichever Mac arranges it. Folding stays with each.
+        let names = |s: &State| s.prefs.sections.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert!(names(&other.state).is_empty(), "{:?}", names(&other.state));
+        let ada = gateway.state.bots[0].id.clone();
+        gateway.update(move |s, _| {
+            s.prefs.sections.push(prefs::Section { name: "Work".into(), chats: vec![ada], closed: false });
+            s.save_prefs()
+        });
+        wait(&mut other, "the section shows on the second Mac", |s| s.prefs.sections.iter().any(|s| s.name == "Work" && s.chats.len() == 1));
+        other.update(|s, _| {
+            s.prefs.sections[0].closed = true;
+            s.prefs.sections.push(prefs::Section { name: "Home".into(), ..Default::default() });
+            s.save_prefs()
+        });
+        wait(&mut gateway, "the second Mac's section shows there", |s| s.prefs.sections.iter().any(|s| s.name == "Home"));
+        assert!(!gateway.state.prefs.sections[0].closed && other.state.prefs.sections[0].closed);
+        for _ in 0..40 {
+            other.frame(0.05);
+            std::thread::sleep(std::time::Duration::from_millis(100))
+        }
+        assert_eq!(names(&other.state), ["Work", "Home"], "nothing older came back");
         let start = std::time::Instant::now();
         while engines(&second) > 0 {
             assert!(start.elapsed().as_secs() < 15, "the second engine still runs");
@@ -1045,6 +1423,8 @@ mod tests {
         wait(&mut other, "and its files", |s| !s.macs.places.root.exists());
         other.update(|s, _| s.set_gateway(None));
         wait(&mut other, "its own engine is back", |s| s.is_gateway() && s.phase == Phase::Ready && s.signed_in());
+        assert_eq!(names(&other.state), ["Mine"], "its own sidebar is back");
+        assert_eq!(names(&gateway.state), ["Work", "Home"]);
         assert!(other.state.bots.is_empty() && gateway.state.bots.len() == 1);
         other.state.engine.stop();
         gateway.state.engine.stop()

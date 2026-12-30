@@ -567,6 +567,25 @@ pub fn fill(gateway: &Gateway, bot: &str, before: Option<&Tree>, there: &Tree, f
     Ok(())
 }
 
+/// Sends the files of a folder on this Mac that a bot on the gateway doesn't have yet. `there` is what it has.
+/// Says what couldn't be sent.
+pub fn push(gateway: &Gateway, bot: &str, there: &Tree, folder: &Path, on: &dyn Fn() -> bool) -> Result<Vec<String>> {
+    let (here, mut left) = (tree(folder), vec![]);
+    for (name, stamp) in &here.files {
+        ensure!(on(), "Stopped");
+        if there.files.contains_key(name) {
+            continue;
+        }
+        if stamp.size > LARGEST {
+            left.push(format!("“{name}” is over 100 MB, and stays on this Mac."));
+            continue;
+        }
+        let mut file = fs::File::open(place(folder, name)?)?;
+        gateway.put(bot, name, None, *stamp, |part| Ok(file.read(part)?)).with_context(|| format!("Couldn't copy “{name}”"))?;
+    }
+    Ok(left)
+}
+
 /// Keeps the folders the same for as long as `on` says.
 pub fn follow(gateway: Gateway, places: Places, me: String, on: impl Fn() -> bool + Send + 'static, tell: impl Fn(Report) + Send + 'static) {
     std::thread::spawn(move || {

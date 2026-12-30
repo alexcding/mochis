@@ -1,6 +1,7 @@
 //! The window: a roster of bots and groups, the open chat, and its details.
 mod chat;
 mod group;
+mod market;
 mod panel;
 mod quick;
 mod settings;
@@ -38,6 +39,8 @@ icons! {
     RELOAD = "bots-reload" r#"<path d="M12.5 8A4.5 4.5 0 1 1 11 4.6M12.5 2.5V5H10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     PENCIL = "bots-pencil" r#"<path d="M3.5 12.5L4 10L10.5 3.5L12.5 5.5L6 12Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#;
     SCREEN = "bots-screen" r#"<rect x="2.5" y="3" width="11" height="7.5" rx="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6 13H10M8 10.5V13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#;
+    CODE = "bots-code" r#"<path d="M5.6 4.6L2.4 8L5.6 11.4M10.4 4.6L13.6 8L10.4 11.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
+    STORE = "bots-store" r#"<rect x="2.5" y="2.5" width="4.3" height="4.3" rx="1.1" stroke="currentColor" stroke-width="0.9" fill="none"/><rect x="9.2" y="2.5" width="4.3" height="4.3" rx="1.1" stroke="currentColor" stroke-width="0.9" fill="none"/><rect x="2.5" y="9.2" width="4.3" height="4.3" rx="1.1" stroke="currentColor" stroke-width="0.9" fill="none"/><path d="M11.35 9.2V13.5M9.2 11.35H13.5" stroke="currentColor" stroke-width="0.9" stroke-linecap="round" fill="none"/>"#;
     GEAR = "bots-gear" r#"<circle cx="8" cy="8" r="1.9" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6.9 2.6Q8 1.9 9.1 2.6L12.1 4.3Q13.2 4.9 13.2 6.2V9.8Q13.2 11.1 12.1 11.7L9.1 13.4Q8 14.1 6.9 13.4L3.9 11.7Q2.8 11.1 2.8 9.8V6.2Q2.8 4.9 3.9 4.3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#;
     REPLY = "bots-reply" r#"<path d="M6.5 4L3 7.5L6.5 11M3 7.5H9.5A3.5 3.5 0 0 1 13 11V12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     TRASH = "bots-trash" r#"<path d="M3 4.5H13M6.2 4.5V3H9.8V4.5M4.3 4.5L4.9 13H11.1L11.7 4.5M6.8 7V10.6M9.2 7V10.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
@@ -196,6 +199,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     sheets::view(s, &k, cx.window_size(), &mut layer);
     settings::view(s, &k, cx.window_size(), &mut layer);
+    market::view(s, &k, cx.window_size(), &mut layer);
     sidebar::jump(s, &k, cx.window_size(), &mut layer);
     s.faces.open(s.open_bot().map(|b| b.id.as_str()));
     rune_kit::root(split.background(Some(theme::side(&k))).build(&k), layer)

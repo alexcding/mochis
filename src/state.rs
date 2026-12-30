@@ -244,6 +244,7 @@ pub struct State {
     /// The user's phones, and the page for them.
     pub phones: crate::phone::Desk,
     pub computer: crate::computer::Desk,
+    pub market: crate::market::Desk,
     pub backup: crate::backup::Desk,
     pub macs: crate::macs::Desk,
     pub prefs_file: Option<PathBuf>,
@@ -378,6 +379,7 @@ impl State {
             prefs: Prefs::default(),
             phones: Default::default(),
             computer: Default::default(),
+            market: Default::default(),
             backup: Default::default(),
             macs: Default::default(),
             prefs_file: None,
@@ -522,6 +524,8 @@ impl State {
         self.refresh();
         self.pause_old();
         self.start_computer();
+        self.tell_language();
+        self.follow_layout();
         self.sweep_strays()
     }
 
@@ -598,6 +602,7 @@ impl State {
         }
         self.bots = bots;
         self.listed = true;
+        self.give_origins();
         self.place_skills();
         self.sync_menu_bar();
         if let Some(Chat::Bot(id)) = &self.open
@@ -1312,7 +1317,23 @@ impl State {
         self.settle_side()
     }
 
+    /// Gives every bot here a Mochis id, once. Only the gateway does, as the other Macs show its bots.
+    fn give_origins(&mut self) {
+        if !self.is_gateway() || self.is_moving() {
+            return;
+        }
+        let new: Vec<_> = self.bots.iter().filter(|b| prefs::origin_of(&self.prefs.origins, &b.id).is_none()).map(|b| (b.id.clone(), prefs::origin())).collect();
+        if !new.is_empty() {
+            self.prefs.origins.extend(new);
+            self.save_prefs()
+        }
+    }
+
     pub fn save_prefs(&mut self) {
+        if let Some(server) = &self.macs.server {
+            server.set_layout(crate::prefs::Layout::of(&self.prefs))
+        }
+        self.send_layout();
         self.backup.changed = true;
         self.phones.bell.ring();
         self.sync_menu_bar();

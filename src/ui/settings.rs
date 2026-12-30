@@ -24,7 +24,7 @@ const PANES: [(Pane, &str, &rune::Icon); 8] = [
     (Pane::About, "About", &INFO),
 ];
 
-pub const SHORTCUTS: [(&str, &str); 15] = [
+pub const SHORTCUTS: [(&str, &str); 16] = [
     ("Point and Chat, from any app", "⌥Space"),
     ("Search bots, chats and messages", "⌘K"),
     ("Find in the open chat", "⌘F"),
@@ -34,6 +34,7 @@ pub const SHORTCUTS: [(&str, &str); 15] = [
     ("Details", "⇧⌘I"),
     ("Bot settings", "⇧⌘,"),
     ("Settings", "⌘,"),
+    ("Marketplace", "⇧⌘M"),
     ("Show only faces in the sidebar", "⌘B"),
     ("Back and forward", "⌘[ ⌘]"),
     ("Previous and next chat", "⌥⌘↑ ⌥⌘↓"),
@@ -211,9 +212,17 @@ fn general(s: &State, k: &Kit, popups: &mut Vec<El>) -> El {
         let about = "What you dictate goes to OpenAI, through your Codex account. With this off, the Mac's own Dictation takes it down. Voice chat always uses Codex.";
         group(k, "Dictation", [setting(k, "Dictate with Codex", about, switch(k, "codex-dictates", "Dictate with Codex", !s.prefs.mac_dictates, flip))])
     });
+    let language = {
+        let (own, _) = crate::language::names(crate::language::system());
+        let mac = format!("Same as this Mac ({own})");
+        let all = [SelectOption::new("", mac.as_str())].into_iter().chain(crate::language::LANGUAGES.iter().map(|(code, name, _)| SelectOption::new(*code, *name))).collect();
+        pick(s, "language", "Language", all, &s.prefs.language, |s: &mut State, code: &str| s.set_language(code), k, popups)
+    };
+    let talks = "Bots talk to you in this language, unless you write in another";
     page()
         .children(amiss)
         .child(group(k, "Appearance", [setting(k, "Theme", "", theme)]))
+        .child(group(k, "Language", [setting(k, "Bots' language", talks, language)]))
         .children(dictation)
         .child(col().w_full().gap(12.0).child(group(k, &format!("Tools on {}", s.their_mac()), tools(s, k).chain(more))).child(col().w_full().px(14.0).child(label(note, k.ty.small, k.c.text_faint).wrap())))
         .children(limits(s, k))
@@ -374,7 +383,7 @@ fn macs(s: &State, k: &Kit) -> El {
             crate::engine::Phase::Ready if s.macs.away.is_none() => (format!("Connected to {there}"), "Your bots run there, and use the browser, files and tools of that Mac"),
             _ => (format!("Looking for {there}"), "Your bots run there. It has to be awake, with Mochis open."),
         };
-        let leave = Button::new(if s.macs.sure { "Disconnect Anyway" } else { "Disconnect" }).disabled(s.is_moving()).on_press(State::disconnect).build(k).key("leave-gateway");
+        let leave = Button::new(if s.macs.sure { "Disconnect Anyway" } else { "Disconnect" }).disabled(s.is_moving() || s.is_busy_with_own()).on_press(State::disconnect).build(k).key("leave-gateway");
         let files = s.macs.shared.fault.clone().or_else(|| s.macs.shared.short.clone()).unwrap_or_else(|| format!("The folder of every bot, kept the same here and on {there}. What you change here changes there. Files over 100 MB stay there."));
         let root = s.macs.places.root.clone();
         let show = move |s: &mut State, tx: &mut rune::Tx| {
@@ -383,6 +392,7 @@ fn macs(s: &State, k: &Kit) -> El {
             }
         };
         let show = Button::new("Show").disabled(s.macs.shared.folders.is_empty()).on_press(show).build(k).key("show-shared");
+        let offer = s.macs.migrating.as_ref().map(|m| offered(s, k, m, &there));
         let switch = if let Some(moving) = &s.macs.moving {
             let bar = moving.step.part.map(|part| rune_kit::Progress::new(Some(part)).build(k));
             let words = row().w_full().gap(12.0).center_y().child(col().grow(1.0).min_w(0.0).gap(2.0).child(label("Making this Mac the gateway", k.ty.ui, k.c.text_base)).child(small(&moving.step.words)));
@@ -390,10 +400,15 @@ fn macs(s: &State, k: &Kit) -> El {
             card(k).child(col().w_full().padding(14.0).gap(10.0).child(words.child(stop)).children(bar)).key("macs-moving")
         } else {
             let about = format!("Every bot, chat and file on {there} is copied here first. Then this Mac runs the bots, and {there} uses them.");
-            group(k, "", [setting(k, "Make this Mac the gateway", &about, Button::new("Switch").on_press(State::take_over).build(k).key("take-over"))]).key("macs-switch")
+            let check = Button::new("Check").disabled(s.is_moving() || s.is_busy_with_own()).on_press(State::check_own).build(k).key("check-own");
+            let own = format!("Moves the bots and tools that {there} doesn't have yet");
+            let rows = [setting(k, "Make this Mac the gateway", &about, Button::new("Switch").disabled(s.is_busy_with_own()).on_press(State::take_over).build(k).key("take-over"))];
+            let rows = rows.into_iter().chain(s.macs.migrating.is_none().then(|| setting(k, "This Mac's own bots", &own, check)));
+            group(k, "", rows).key("macs-switch")
         };
         return page()
             .child(group(k, "", [setting(k, &title, about, leave)]).key("macs-gateway"))
+            .children(offer)
             .child(group(k, "", [setting(k, "Files", &files, show)]).key("macs-files"))
             .child(switch)
             .children(fault)
@@ -441,6 +456,85 @@ fn macs(s: &State, k: &Kit) -> El {
         all = all.children(fault)
     }
     all.child(note("There is no account, and nothing goes through a server of ours. Your Macs talk to each other directly, on the same network or over Tailscale, and everything is encrypted with a key that only they have. The gateway has to be awake, with Mochis open.").key("macs-note"))
+}
+
+/// What this Mac has of its own that the gateway doesn't, to move there.
+fn offered(s: &State, k: &Kit, m: &crate::migrate::Migrating, there: &str) -> El {
+    let small = |words: &str| label(words, k.ty.small, k.c.text_muted).wrap();
+    if let Some(step) = &m.step {
+        if m.offer.is_empty() {
+            return col().w_full().px(14.0).child(small(&step.words)).key("migrate-looking");
+        }
+        let bar = step.part.map(|part| rune_kit::Progress::new(Some(part)).build(k));
+        let words = col().grow(1.0).min_w(0.0).gap(2.0).child(label(&format!("Moving to {there}"), k.ty.ui, k.c.text_base)).child(small(&step.words));
+        let stop = Button::new("Cancel").on_press(State::stop_migrating).build(k).key("stop-migrating");
+        return card(k).child(col().w_full().padding(14.0).gap(10.0).child(row().w_full().gap(12.0).center_y().child(words).child(stop)).children(bar)).key("migrate-moving");
+    }
+    // One quiet button until the user wants to see the list.
+    if !m.open {
+        let n = m.offer.bots.len() + m.offer.servers.len();
+        let what = match (m.offer.bots.len(), m.offer.servers.len()) {
+            (_, 0) => if n == 1 { "bot" } else { "bots" },
+            (0, _) => if n == 1 { "tool" } else { "tools" },
+            _ => "bots and tools",
+        };
+        let words = format!("{n} {what} on this Mac aren't on {there} yet");
+        let words = if n == 1 { words.replace(" aren't ", " isn't ") } else { words };
+        return row()
+            .key("migrate-review")
+            .w_full()
+            .min_h(36.0)
+            .px(14.0)
+            .gap(6.0)
+            .center_y()
+            .radius(8.0)
+            .hover_fill(k.c.hover)
+            .role("button")
+            .label(&words)
+            .focusable(true)
+            .on_press(State::open_offer)
+            .child(label(&words, k.ty.small, k.c.text_muted).grow(1.0).min_w(0.0))
+            .child(label("Review", k.ty.small, k.c.text_accent))
+            .child(rune::icon(&rune_kit::glyphs::CHEVRON_RIGHT, 12.0).color(k.c.text_accent));
+    }
+    let blue = rune::hex("#3c7eeb").unwrap_or(k.c.text_accent);
+    let pick = |at: usize, title: &str, on: bool| {
+        Switch::new(on).label(title).hide_label().track_on_color(blue).on_toggle(move |s: &mut State| s.flip_offered(at)).build(&large(k)).key(format!("offer-{at}"))
+    };
+    let bots = m.offer.bots.iter().enumerate().map(|(at, bot)| {
+        let about = if bot.changed { format!("Also on {there}, but this chat has more. It comes as a second bot.") } else { "With its chats, memory, files and skills".into() };
+        setting(k, &bot.name, &about, pick(at, &bot.name, bot.take))
+    });
+    let tools = m.offer.servers.iter().enumerate().map(|(at, tool)| {
+        let about = match &tool.needs {
+            Some(program) => format!("A tool for every bot. It stays off there until {program} is installed on {there}."),
+            None => "A tool for every bot".into(),
+        };
+        setting(k, &tool.name, &about, pick(m.offer.bots.len() + at, &tool.name, tool.take))
+    });
+    let head = col()
+        .w_full()
+        .px(14.0)
+        .pt(14.0)
+        .pb(4.0)
+        .gap(3.0)
+        .child(label(&format!("Move from this Mac to {there}"), k.ty.ui, k.c.text_base))
+        .child(small(&format!("This Mac has these of its own, and {there} doesn't. What moves stays here too, paused, and comes back if you disconnect.")));
+    let ready = m.offer.taken() > 0 && s.link.is_some() && s.macs.away.is_none();
+    let buttons = row()
+        .w_full()
+        .px(14.0)
+        .pb(14.0)
+        .pt(4.0)
+        .gap(8.0)
+        .justify_end()
+        .child(Button::new("Not Now").variant(ButtonVariant::Ghost).on_press(State::not_now).build(k).key("migrate-not-now"))
+        .child(Button::new("Move").variant(ButtonVariant::Submit).disabled(!ready).on_press(State::migrate).build(k).key("migrate-go"));
+    let mut all = card(k).child(head);
+    for line in bots.chain(tools) {
+        all = all.child(row().w_full().px(14.0).child(hairline(k))).child(line)
+    }
+    all.child(buttons).key("migrate-offer")
 }
 
 /// The copies in iCloud Drive: whether this Mac makes them, and which there are to restore.

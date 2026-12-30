@@ -67,7 +67,7 @@ impl Api {
         api.version = host.app_version;
         api.capabilities = host.capabilities;
         // The engine has these too, but leaves them out of the list it gives a client it doesn't know.
-        api.capabilities.extend(["open-providers-v1", "custom-agents-v1", "provider-detection-v1", "provider-use-v1", "prompt-multi-select-v1", "prompt-detail-v1", "agent-tasks-v1", "live-voice-v1", "live-voice-unsent-words-v1", "instance-transfer-v1", "instance-transfer-chunks-v1", "instance-transfer-full-copy-v1", "instance-transfer-large-v1"].map(str::to_owned));
+        api.capabilities.extend(["open-providers-v1", "custom-agents-v1", "provider-detection-v1", "provider-use-v1", "prompt-multi-select-v1", "prompt-detail-v1", "agent-tasks-v1", "live-voice-v1", "live-voice-unsent-words-v1", "instance-transfer-v1", "instance-transfer-chunks-v1", "instance-transfer-full-copy-v1", "instance-transfer-large-v1", "host-shared-instructions-v1"].map(str::to_owned));
         let login: Login = api.request("POST", "/v1/auth/login", Some(json!({"username": "owner", "password": secret})))?;
         api.token = login.session_token;
         Ok(api)

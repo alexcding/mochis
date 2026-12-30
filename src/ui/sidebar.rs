@@ -1,6 +1,6 @@
 //! The roster of bots and groups, and the box that jumps to one.
 use super::theme::tiny;
-use super::{BAR, BELL, DOWN, SIDE, FOLDER, FOLDER_ADD, GEAR, HIDE, MUTE, PENCIL, PIN, TRASH, UP, avatar, face, face_on, first_line, label, plain, round, wash};
+use super::{BAR, BELL, DOWN, SIDE, FOLDER, FOLDER_ADD, GEAR, STORE, HIDE, MUTE, PENCIL, PIN, TRASH, UP, avatar, face, face_on, first_line, label, plain, round, wash};
 use crate::forms::{Sheet, Target};
 use crate::avatar::Mood;
 use crate::state::{Chat, Jump, Naming, Pane, Spot, State};
@@ -32,7 +32,6 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         s.jump = Some(Default::default());
         tx.focus_when_shown("jump-text", false)
     };
-    let settings = |s: &mut State| s.open_settings(Pane::General);
     let named = !s.user.is_empty();
     let initials = row().size(36.0, 36.0).center().radius(18.0).fill(wash(k)).border(0.5, k.c.border_muted).child(label(super::initials(s), k.ty.ui, k.c.text_muted));
     if s.is_compact() {
@@ -46,7 +45,7 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(plain(&SIDE, "Show names", State::toggle_compact, k).key("toggle-sidebar"))
             .child(plain(&glyphs::PLUS, "New Bot", State::new_bot, k).key("add"))
             .child(plain(&super::FIND, "Search", find, k).key("find"))
-            .child(plain(&GEAR, "Settings", settings, k).key("settings-row"))
+            .child(plain(&STORE, "Marketplace", State::open_market, k).key("market"))
             .children(who.map(|who| row().mt(8.0).child(who)));
         // The faces come once the names are gone.
         let come = Transition::asymmetric(Transition::opacity(), Transition::none());
@@ -67,8 +66,8 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let who = row().h(44.0).px(4.0).pr(8.0).gap(8.0).center_y().radius(22.0).hover_fill(k.c.hover).role("button").label("Usage and settings").focusable(true);
     let who = who.child(initials).child(label(&s.user, k.ty.ui_medium, k.c.text_base).truncate().min_w(0.0));
     let who = row().grow(1.0).min_w(0.0).children(named.then(|| user_menu(s, k, who, layer)));
-    let gear = round(&GEAR, "Settings", settings, k).key("settings-row");
-    let foot = row().w_full().pl(16.0).pr(20.0).pt(10.0).pb(12.0).gap(9.0).center_y().child(who).children(near_limit(s, k)).child(gear);
+    let store = round(&STORE, "Marketplace", State::open_market, k).key("market");
+    let foot = row().w_full().pl(16.0).pr(20.0).pt(10.0).pb(12.0).gap(9.0).center_y().child(who).children(near_limit(s, k)).child(store);
     let mut list = roster().px(12.0).pt(8.0).pb(18.0);
     let pinned = s.pinned();
     if !pinned.is_empty() || s.dragging.is_some() {
