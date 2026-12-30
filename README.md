@@ -99,6 +99,8 @@ cargo test
 cargo run -- --snap out.png --scene chat --settle --theme light   # --list-scenes shows the rest
 ```
 
+`VERSION=0.1.0 ./release.sh out` packs the app as a release has it, in a disk image and a zip. With a Developer ID and an App Store Connect key it also signs them and has Apple check them.
+
 The window is Rust and Rune. It talks to the engine over a loopback address, and starts and stops it. `src/ui` draws, `src/state.rs` holds what is shown, and `src/engine.rs` runs the engine.
 
 Five tests need more, so they are ignored by default. Give each an empty `BOTS_DATA` folder:

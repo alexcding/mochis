@@ -1,10 +1,10 @@
 #!/bin/bash
-# Builds target/Mochis.app.
+# Builds target/Mochis.app. VERSION and BUILD are for releases (see release.sh).
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo build --locked --release --no-default-features
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+version="${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}"
 app=target/Mochis.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
@@ -27,19 +27,21 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleName</key><string>Mochis</string>
-  <key>CFBundleIdentifier</key><string>local.bots</string>
+  <key>CFBundleIdentifier</key><string>com.alexcding.mochis</string>
   <key>CFBundleExecutable</key><string>Mochis</string>
   <key>CFBundleIconFile</key><string>Mochis</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>CFBundleVersion</key><string>$version</string>
+  <key>CFBundleVersion</key><string>${BUILD:-$version}</string>
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSFileProviderDomainUsageDescription</key><string>Mochis saves its backups in iCloud Drive when you turn them on.</string>
+  <key>NSAppleEventsUsageDescription</key><string>A bot wants to use another app on this Mac.</string>
   <key>NSMicrophoneUsageDescription</key><string>Mochis listens while you dictate or are in a voice chat.</string>
   <key>NSHumanReadableCopyright</key><string>Bots run on OpenBot. Flat, plush, sticker and matrix avatars by Bloub.</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app"
+# As a release is, but for this Mac only.
+codesign --force --sign - --options runtime --entitlements Mochis.entitlements "$app"
 codesign --verify --strict "$app"
 echo "$PWD/$app"
