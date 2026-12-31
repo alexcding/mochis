@@ -81,7 +81,7 @@ fn talk(mut input: impl Write, mut output: impl BufRead, offer: String, tell: &i
             }
         }
     };
-    call("initialize", json!({"clientInfo": {"name": "bots", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {"experimentalApi": true}}))?;
+    call("initialize", json!({"clientInfo": {"name": "mochis", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {"experimentalApi": true}}))?;
     // None of the user's own servers are needed to listen, so none are started.
     let config = call("config/read", json!({"includeLayers": false}))?;
     let servers = config["config"]["mcp_servers"].as_object().map(|all| all.keys().map(|name| (name.clone(), json!({"enabled": false}))).collect());

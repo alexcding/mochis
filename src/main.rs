@@ -950,7 +950,7 @@ mod tests {
 
     /// Starts a new engine with one bot, which has greeted the user and runs on a small model.
     fn live_window() -> Runtime<State> {
-        assert!(std::env::var_os("BOTS_DATA").is_some(), "set BOTS_DATA, so this stays out of your own data");
+        assert!(std::env::var_os("MOCHIS_DATA").is_some(), "set MOCHIS_DATA, so this stays out of your own data");
         let mut window = app().headless_runtime_with_on_ready((1120.0, 900.0), Env::default());
         wait(&mut window, "engine ready", |s| s.phase == Phase::Ready && !s.models.is_empty() && s.signed_in());
         // The first bot makes itself.
@@ -979,7 +979,7 @@ mod tests {
     #[ignore = "needs the engine"]
     fn a_cli_is_added_and_used() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::path::PathBuf::from(std::env::var_os("BOTS_DATA").expect("set BOTS_DATA, so this stays out of your own data"));
+        let root = std::path::PathBuf::from(std::env::var_os("MOCHIS_DATA").expect("set MOCHIS_DATA, so this stays out of your own data"));
         // Without this the first bot would greet the user.
         prefs::Prefs { started: true, ..Default::default() }.write(&root.join("window.json")).unwrap();
         let script = root.join("quill");
@@ -1206,13 +1206,13 @@ mod tests {
     #[ignore = "needs the engine and an account"]
     fn own_bots_move_to_the_gateway() {
         use state::Pane;
-        let root = std::path::PathBuf::from(std::env::var_os("BOTS_DATA").expect("set BOTS_DATA, so this stays out of your own data"));
+        let root = std::path::PathBuf::from(std::env::var_os("MOCHIS_DATA").expect("set MOCHIS_DATA, so this stays out of your own data"));
         let second = root.join("second");
         std::fs::create_dir_all(&second).unwrap();
 
         // The second Mac first, on its own: its first bot, in a section, with a file and a tool.
         // SAFETY: nothing else reads it yet.
-        unsafe { std::env::set_var("BOTS_DATA", &second) };
+        unsafe { std::env::set_var("MOCHIS_DATA", &second) };
         let mut other = app().headless_runtime_with_on_ready((1120.0, 900.0), Env::default());
         wait(&mut other, "its own first bot replied", |s| {
             s.ready() && s.bots.len() == 1 && s.turns.is_empty() && s.page.messages.iter().any(|m| m.author != "user" && !m.text.is_empty())
@@ -1253,14 +1253,14 @@ mod tests {
         let said = visible(&other.state.link.as_ref().unwrap().api, &own.id);
 
         // SAFETY: as above.
-        unsafe { std::env::set_var("BOTS_DATA", &root) };
+        unsafe { std::env::set_var("MOCHIS_DATA", &root) };
         let mut gateway = live_window();
         gateway.update(|s, _| s.open_settings(Pane::Macs));
         gateway.frame(0.016);
         gateway.click("macs-on");
         gateway.frame(0.016);
         let code = gateway.state.macs.code.clone().expect("a code to copy");
-        let place = std::env::var("BOTS_PLACE").unwrap_or("127.0.0.1".into());
+        let place = std::env::var("MOCHIS_PLACE").unwrap_or("127.0.0.1".into());
         let code = format!("{}@{place}", code.split_once('@').unwrap().0);
         other.update(move |s, _| {
             s.open_settings(Pane::Macs);
@@ -1380,11 +1380,11 @@ mod tests {
     #[ignore = "needs the engine and an account"]
     fn a_stopped_move_leaves_nothing_there() {
         use state::Pane;
-        let root = std::path::PathBuf::from(std::env::var_os("BOTS_DATA").expect("set BOTS_DATA, so this stays out of your own data"));
+        let root = std::path::PathBuf::from(std::env::var_os("MOCHIS_DATA").expect("set MOCHIS_DATA, so this stays out of your own data"));
         let second = root.join("second");
         std::fs::create_dir_all(&second).unwrap();
         // SAFETY: nothing else reads it yet.
-        unsafe { std::env::set_var("BOTS_DATA", &second) };
+        unsafe { std::env::set_var("MOCHIS_DATA", &second) };
         let mut other = app().headless_runtime_with_on_ready((1120.0, 900.0), Env::default());
         wait(&mut other, "its own first bot replied", |s| s.ready() && s.bots.len() == 1 && s.turns.is_empty() && s.page.messages.iter().any(|m| m.author != "user" && !m.text.is_empty()));
         let tool = serde_json::json!({"config": {"id": "", "name": "Figs", "transport": "stdio", "enabled": false, "command": "/bin/cat", "args": ["--figs"],
@@ -1392,7 +1392,7 @@ mod tests {
         other.state.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/mcp-servers/save", tool).unwrap();
 
         // SAFETY: as above.
-        unsafe { std::env::set_var("BOTS_DATA", &root) };
+        unsafe { std::env::set_var("MOCHIS_DATA", &root) };
         let mut gateway = live_window();
         let tools_there = |g: &Runtime<State>| g.state.link.as_ref().unwrap().api.get::<serde_json::Value>("/v1/mcp-servers").unwrap().to_string();
         let had = (gateway.state.bots.len(), tools_there(&gateway).contains("--figs"));
@@ -1401,7 +1401,7 @@ mod tests {
         gateway.click("macs-on");
         gateway.frame(0.016);
         let code = gateway.state.macs.code.clone().expect("a code to copy");
-        let place = std::env::var("BOTS_PLACE").unwrap_or("127.0.0.1".into());
+        let place = std::env::var("MOCHIS_PLACE").unwrap_or("127.0.0.1".into());
         let code = format!("{}@{place}", code.split_once('@').unwrap().0);
         other.update(move |s, _| {
             s.open_settings(Pane::Macs);
@@ -1436,7 +1436,7 @@ mod tests {
     #[ignore = "needs the engine and an account"]
     fn two_macs() {
         use state::{Pane, Panel};
-        let root = std::path::PathBuf::from(std::env::var_os("BOTS_DATA").expect("set BOTS_DATA, so this stays out of your own data"));
+        let root = std::path::PathBuf::from(std::env::var_os("MOCHIS_DATA").expect("set MOCHIS_DATA, so this stays out of your own data"));
         let second = root.join("second");
         std::fs::create_dir_all(&second).unwrap();
         let engines = |of: &std::path::Path| {
@@ -1449,8 +1449,8 @@ mod tests {
         gateway.click("macs-on");
         gateway.frame(0.016);
         let code = gateway.state.macs.code.clone().expect("a code to copy");
-        // Its name at home needs the network, which this shouldn't, unless BOTS_PLACE has an address there.
-        let place = std::env::var("BOTS_PLACE").unwrap_or("127.0.0.1".into());
+        // Its name at home needs the network, which this shouldn't, unless MOCHIS_PLACE has an address there.
+        let place = std::env::var("MOCHIS_PLACE").unwrap_or("127.0.0.1".into());
         let code = format!("{}@{place}", code.split_once('@').unwrap().0);
 
         // Without this the second Mac would make a bot of its own.
@@ -1458,7 +1458,7 @@ mod tests {
         let mine = prefs::Section { name: "Mine".into(), ..Default::default() };
         prefs::Prefs { started: true, sections: vec![mine], ..Default::default() }.write(&second.join("window.json")).unwrap();
         // SAFETY: the threads that go on from here only wait.
-        unsafe { std::env::set_var("BOTS_DATA", &second) };
+        unsafe { std::env::set_var("MOCHIS_DATA", &second) };
         let mut other = app().headless_runtime_with_on_ready((1120.0, 900.0), Env::default());
         wait(&mut other, "second engine ready", |s| s.phase == Phase::Ready && s.signed_in());
         assert!(other.state.bots.is_empty() && engines(&second) > 0);
@@ -1707,11 +1707,11 @@ mod tests {
     #[ignore = "needs the engine and a signed-in claude"]
     fn the_gateway_moves() {
         use state::Pane;
-        let root = std::path::PathBuf::from(std::env::var_os("BOTS_DATA").expect("set BOTS_DATA, so this stays out of your own data"));
+        let root = std::path::PathBuf::from(std::env::var_os("MOCHIS_DATA").expect("set MOCHIS_DATA, so this stays out of your own data"));
         let second = root.join("second");
         std::fs::create_dir_all(&second).unwrap();
         // SAFETY: nothing else in this test runs yet. It runs by itself.
-        unsafe { std::env::set_var("BOTS_MACS_PLACE", "127.0.0.1:47831") };
+        unsafe { std::env::set_var("MOCHIS_MACS_PLACE", "127.0.0.1:47831") };
         let replied: Check = |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.item_type == "agentMessage");
         let mut one = live_window();
         say(&mut one, "My favorite jam is marmalade. Say only: noted.".into());
@@ -1761,8 +1761,8 @@ mod tests {
         prefs::Prefs { started: true, rules: vec![allow], ..Default::default() }.write(&second.join("window.json")).unwrap();
         // SAFETY: the threads that go on from here only wait.
         unsafe {
-            std::env::set_var("BOTS_DATA", &second);
-            std::env::set_var("BOTS_MACS_PLACE", "127.0.0.1:47832")
+            std::env::set_var("MOCHIS_DATA", &second);
+            std::env::set_var("MOCHIS_MACS_PLACE", "127.0.0.1:47832")
         };
         let mut two = app().headless_runtime_with_on_ready((1120.0, 900.0), Env::default());
         wait(&mut two, "second engine ready", |s| s.phase == Phase::Ready && s.signed_in());
@@ -1860,12 +1860,12 @@ mod tests {
     #[ignore = "needs the engine and a signed-in claude"]
     fn backup_and_restore() {
         use state::{Chat, Pane};
-        let root = std::path::PathBuf::from(std::env::var_os("BOTS_DATA").expect("set BOTS_DATA, so this stays out of your own data"));
+        let root = std::path::PathBuf::from(std::env::var_os("MOCHIS_DATA").expect("set MOCHIS_DATA, so this stays out of your own data"));
         let (cloud, second) = (root.join("shared"), root.join("second"));
         std::fs::create_dir_all(&cloud).unwrap();
         std::fs::create_dir_all(&second).unwrap();
         // SAFETY: nothing else in this test runs yet. It runs by itself.
-        unsafe { std::env::set_var("BOTS_CLOUD", &cloud) };
+        unsafe { std::env::set_var("MOCHIS_CLOUD", &cloud) };
         let replied: Check = |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.item_type == "agentMessage");
         let mut old = live_window();
         say(&mut old, "My favorite jam is marmalade. Say only: noted.".into());
@@ -1890,7 +1890,7 @@ mod tests {
         assert!(!root.join("backup.draft").exists());
 
         // SAFETY: the threads that go on from here only wait.
-        unsafe { std::env::set_var("BOTS_DATA", &second) };
+        unsafe { std::env::set_var("MOCHIS_DATA", &second) };
         let mut new = live_window();
         new.update(|s, _| s.open_settings(Pane::Backup));
         wait(&mut new, "backup found", |s| s.backup.copies.len() == 1 && s.backup.server.is_some());
@@ -2016,7 +2016,7 @@ mod tests {
     }
 
     /// Drives the window against a real engine, using a little of the Claude plan:
-    /// `BOTS_DATA=<empty folder> BOTS_ENGINE=<OpenBot.app> cargo test tests::live -- --exact --ignored --nocapture`
+    /// `MOCHIS_DATA=<empty folder> MOCHIS_ENGINE=<OpenBot.app> cargo test tests::live -- --exact --ignored --nocapture`
     #[test]
     #[ignore = "needs the engine and a signed-in claude"]
     fn live() {

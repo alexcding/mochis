@@ -629,7 +629,7 @@ pub fn pause_all_of(api: &Api, kind: &str, id: &str) -> Result<()> {
 
 /// Another address than the usual one. Two on one Mac, as in a test, can't share a port.
 fn own_place() -> Option<(u16, String)> {
-    let place = std::env::var("BOTS_MACS_PLACE").ok()?;
+    let place = std::env::var("MOCHIS_MACS_PLACE").ok()?;
     Some((place.rsplit_once(':')?.1.parse().ok()?, place))
 }
 

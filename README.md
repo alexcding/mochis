@@ -148,15 +148,15 @@ cargo run -- --snap out.png --scene chat --settle --theme light   # --list-scene
 
 The window is Rust and Rune. It talks to the engine over a loopback address, and starts and stops it. `src/ui` draws, `src/state.rs` holds what is shown, and `src/engine.rs` runs the engine.
 
-Five tests need more, so they are ignored by default. Give each an empty `BOTS_DATA` folder:
+Five tests need more, so they are ignored by default. Give each an empty `MOCHIS_DATA` folder:
 
-- `tests::live`, `tests::threads_search_and_rules`, `tests::two_macs` and `tests::backup_and_restore` drive the window against a real engine and use a little of your Claude plan. Set `BOTS_ENGINE` to a copy of `OpenBot.app`. They never use your Codex account.
+- `tests::live`, `tests::threads_search_and_rules`, `tests::two_macs` and `tests::backup_and_restore` drive the window against a real engine and use a little of your Claude plan. Set `MOCHIS_ENGINE` to a copy of `OpenBot.app`. They never use your Codex account.
 - `tests::a_cli_is_added_and_used` needs the same, and adds a pretend tool, `tests/quill.py`, so it uses no plan.
 - `download` fetches and checks the engine.
 
-With `BOTS_DATA` set, backups go to its `cloud` folder and not to your iCloud Drive. `BOTS_CLOUD` names another folder.
+With `MOCHIS_DATA` set, backups go to its `cloud` folder and not to your iCloud Drive. `MOCHIS_CLOUD` names another folder.
 
-`BOTS_SOUND=<file>.wav cargo run` uses a recording as the microphone, with the speaker off, and prints how a call goes.
+`MOCHIS_SOUND=<file>.wav cargo run` uses a recording as the microphone, with the speaker off, and prints how a call goes.
 
 The `design` folder is for reference. Open either page in a browser:
 

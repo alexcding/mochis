@@ -139,7 +139,7 @@ fn sum(path: &Path) -> Result<Option<String>> {
 
 /// Moves something to the Trash. Tests don't fill the user's.
 fn bin(path: &Path) -> Result<()> {
-    if cfg!(test) || std::env::var_os("BOTS_DATA").is_some() {
+    if cfg!(test) || std::env::var_os("MOCHIS_DATA").is_some() {
         return Ok(if path.is_dir() { fs::remove_dir_all(path)? } else { fs::remove_file(path)? });
     }
     let done = std::process::Command::new("/usr/bin/trash").arg("-s").arg(path).output()?;

@@ -51,8 +51,8 @@ impl Paths {
     pub fn new() -> Self {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
         Self {
-            root: std::env::var_os("BOTS_DATA").map_or_else(|| home.join("Library/Application Support/Bots"), PathBuf::from),
-            engine: std::env::var_os("BOTS_ENGINE").map(PathBuf::from),
+            root: std::env::var_os("MOCHIS_DATA").map_or_else(|| home.join("Library/Application Support/Bots"), PathBuf::from),
+            engine: std::env::var_os("MOCHIS_ENGINE").map(PathBuf::from),
         }
     }
     fn app(&self) -> PathBuf {
@@ -91,7 +91,7 @@ impl Paths {
     /// What a Mac keeps of a gateway's. It has a place of its own, away from the engine and its database,
     /// which belong to the bots that run on this Mac.
     fn remote(&self) -> PathBuf {
-        if std::env::var_os("BOTS_DATA").is_some() { self.root.join("remote") } else { self.root.with_file_name("Mochis Remote") }
+        if std::env::var_os("MOCHIS_DATA").is_some() { self.root.join("remote") } else { self.root.with_file_name("Mochis Remote") }
     }
     /// Copies of the chats on a gateway.
     pub fn copies(&self) -> PathBuf {
@@ -99,7 +99,7 @@ impl Paths {
     }
     /// The bots' folders, if they work on another Mac, and what is known about their files.
     pub fn shared(&self) -> crate::shared::Places {
-        let root = if std::env::var_os("BOTS_DATA").is_some() { self.root.clone() } else { std::env::home_dir().unwrap_or_default() };
+        let root = if std::env::var_os("MOCHIS_DATA").is_some() { self.root.clone() } else { std::env::home_dir().unwrap_or_default() };
         crate::shared::Places { root: root.join("Mochis"), book: self.remote().join("files.json") }
     }
     /// This window's own choices.
@@ -465,11 +465,11 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// `BOTS_DATA=<empty folder> cargo test download -- --ignored`
+    /// `MOCHIS_DATA=<empty folder> cargo test download -- --ignored`
     #[test]
     #[ignore = "downloads 305 MB"]
     fn download() {
-        assert!(std::env::var_os("BOTS_DATA").is_some() && std::env::var_os("BOTS_ENGINE").is_none());
+        assert!(std::env::var_os("MOCHIS_DATA").is_some() && std::env::var_os("MOCHIS_ENGINE").is_none());
         let paths = Paths::new();
         assert!(!paths.installed());
         install(&paths, &|_| {}).unwrap();

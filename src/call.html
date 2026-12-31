@@ -4,7 +4,7 @@
 <audio id="voice" autoplay></audio>
 <script>
 // The sound of a call: the microphone goes to Codex, and its voice comes back. The app does the rest.
-const post = (kind, value) => webkit.messageHandlers.bots.postMessage(JSON.stringify({ kind, value }));
+const post = (kind, value) => webkit.messageHandlers.mochis.postMessage(JSON.stringify({ kind, value }));
 let peer, mic, sound, meters = [];
 
 const meter = stream => {

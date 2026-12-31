@@ -78,7 +78,7 @@ impl Ears {
         let (app, id) = self.ivars();
         let id = *id;
         #[cfg(feature = "previews")]
-        if std::env::var_os("BOTS_SOUND").is_some() {
+        if std::env::var_os("MOCHIS_SOUND").is_some() {
             eprintln!("call {id}: {} {}", said.kind, said.value.to_string().chars().take(90).collect::<String>())
         }
         app.update(move |s, tx| {
@@ -100,7 +100,7 @@ pub fn open(app: AppHandle<State>, id: u64) {
         setup.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::None);
         // WebKit puts a page that isn't in a window to sleep, and would take the call with it.
         setup.preferences().setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
-        setup.userContentController().addScriptMessageHandler_name(ProtocolObject::from_ref(&*ears), ns_string!("bots"));
+        setup.userContentController().addScriptMessageHandler_name(ProtocolObject::from_ref(&*ears), ns_string!("mochis"));
         let view = WKWebView::initWithFrame_configuration(WKWebView::alloc(main), NSRect::new(NSPoint::ZERO, NSSize::new(1.0, 1.0)), &setup);
         view.setUIDelegate(Some(ProtocolObject::from_ref(&*ears)));
         view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*ears)));
@@ -127,10 +127,10 @@ pub fn run(function: &str, values: &[Value]) {
     PAGE.with_borrow(|page| if let Some(page) = page { unsafe { page.view.evaluateJavaScript_completionHandler(&script, None) } })
 }
 
-/// A recording to use as the microphone, for checking a call: `BOTS_SOUND=<a WAV file>`.
+/// A recording to use as the microphone, for checking a call: `MOCHIS_SOUND=<a WAV file>`.
 pub fn recording() -> Value {
     #[cfg(feature = "previews")]
-    if let Some(sound) = std::env::var_os("BOTS_SOUND").and_then(|file| std::fs::read(file).ok()) {
+    if let Some(sound) = std::env::var_os("MOCHIS_SOUND").and_then(|file| std::fs::read(file).ok()) {
         return json!(base64(&sound));
     }
     json!(null)

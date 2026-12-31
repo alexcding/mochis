@@ -215,7 +215,7 @@ impl<R: Read> Opener<R> {
 /// Where copies go. An app that runs on other data than the user's stays out of their iCloud Drive.
 fn place() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let own = std::env::var_os("BOTS_CLOUD").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("BOTS_DATA")?).join("cloud")));
+    let own = std::env::var_os("MOCHIS_CLOUD").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("MOCHIS_DATA")?).join("cloud")));
     own.unwrap_or_else(|| home.join("Library/Mobile Documents/com~apple~CloudDocs")).join("Bots Backup")
 }
 
@@ -861,7 +861,7 @@ mod tests {
     #[test]
     fn nothing_is_written_without_icloud_drive() {
         let mut s = State::new();
-        s.backup.place = std::env::temp_dir().join("bots-no-such-folder/Bots Backup");
+        s.backup.place = std::env::temp_dir().join("mochis-no-such-folder/Bots Backup");
         s.flip_backup();
         assert!(!s.backup.saved.on && s.backup.fault.is_some());
         assert!(!s.backup.place.exists());

@@ -1,4 +1,4 @@
-/* Bots, the design in HTML. Sizes are in px at 100%, light first, dark below. */
+/* Mochis, the design in HTML. Sizes are in px at 100%, light first, dark below. */
 @font-face { font-family: Inter; src: url(../fonts/Inter.ttf); font-weight: 100 900; }
 :root {
   color-scheme: light;
