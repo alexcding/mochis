@@ -2141,7 +2141,7 @@ mod tests {
     #[test]
     #[ignore = "needs the engine, a signed-in claude, and Accessibility and Screen Recording for whatever runs it"]
     fn a_bot_looks_at_an_app() {
-        let me = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/bots");
+        let me = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/mochis");
         assert!(me.is_file() && computer::helper().is_some(), "run cargo build, and helper/build.sh target/helper/mochis-computer-use");
         // SAFETY: nothing else in this test runs yet. It runs by itself.
         unsafe { std::env::set_var("MOCHIS_SELF", &me) };

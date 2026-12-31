@@ -9,7 +9,7 @@ version="${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 app=target/Mochis.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
-install -m 755 target/release/bots "$app/Contents/MacOS/Mochis"
+install -m 755 target/release/mochis "$app/Contents/MacOS/Mochis"
 # The computer-use helper, built again only when its code changed.
 helper=target/helper/mochis-computer-use
 if [ ! -x "$helper" ] || [ -n "$(find helper -newer "$helper" -type f | head -1)" ]; then

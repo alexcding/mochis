@@ -1,5 +1,5 @@
 [package]
-name = "bots"
+name = "mochis"
 description = "A native Mac app for a team of local AI agents, drawn with Rune and run by the OpenBot engine."
 version = "0.1.4"
 edition = "2024"

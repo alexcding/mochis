@@ -129,7 +129,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "bots"
+name = "mochis"
 version = "0.1.4"
 dependencies = [
  "anyhow",
