@@ -19,7 +19,7 @@ There is no account to make and no server of ours. Mochis uses the logins of the
 - **Questions** answered on a card, with one choice, several, or your own words
 - **Memory**, **routines**, a **library** of each bot's files, and a **browser** you can watch and use
 - The **menu bar** opens any bot. **Point and Chat** (⌥Space) asks a bot about a part of your screen from any app
-- **Voice chat** with any bot, and **dictation**, through the Codex command-line tool
+- **Dictation** into the message box, through the Codex command-line tool
 - **Threads** off any reply, and **search** in one chat (⌘F) or in all of them (⌘K)
 - **Computer use**: bots work in your Mac's apps in the background, without taking your pointer or the window in front
 - Your **phone**: read chats, send messages, and answer questions and requests from its browser
@@ -66,9 +66,9 @@ If another app already has ⌥Space, Settings, General says so, and Point and Ch
 
 Settings, Permissions has rules that answer requests for you. A path makes a rule about a file or folder, and anything else one about a command. A rule that allows a command covers it only on its own: `cargo test` doesn't cover `cargo test && rm -rf x`. A rule to ask beats one to allow, and it reaches wider: `git push` also asks for `git -C there push`, and a path asks for changes to it and for commands that name it or run in it. A bot can still write a command in a way no rule sees through, so don't use rules to stop one. Rules only answer a bot that asks, so they don't hold back a bot that may change everything.
 
-## Voice
+## Dictation
 
-Voice chat and dictation send what you say to OpenAI, over a call that the `codex` command-line tool opens with its own login. A voice chat uses Codex only to listen and speak. The bot you call does the work with its own model. The voices are in a bot's details. To keep dictation away from OpenAI, turn off Settings, General, Dictate with Codex. The Mac's own Dictation then takes it down, as it does without Codex. macOS asks for the microphone the first time.
+Dictation sends what you say to OpenAI, over a connection that the `codex` command-line tool opens with its own login. To keep it away from OpenAI, turn off Settings, General, Dictate with Codex. The Mac's own Dictation then takes it down, as it does without Codex. macOS asks for the microphone the first time.
 
 ## Computer use
 

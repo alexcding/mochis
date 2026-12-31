@@ -111,8 +111,6 @@ wire! {
     }
     Tasks { #[serde(alias = "agentId")] bot_id: String, tasks: Vec<AgentTask> }
     TaskTalk { task_id: String, snapshot: Page }
-    /// A voice chat's words, or its end.
-    VoiceLine { kind: String, session_id: String, role: String, text: String, #[serde(rename = "final")] last: bool, error: String }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,7 +136,6 @@ pub enum Event {
     RoutinesChanged(String),
     TasksChanged(Tasks),
     TaskTalk(TaskTalk),
-    Voice(VoiceLine),
     Error(String),
 }
 
@@ -176,7 +173,6 @@ pub fn parse_event(text: &str) -> Option<Event> {
         "routines-changed" => Event::RoutinesChanged(bot(&v)),
         "agent-tasks-changed" => Event::TasksChanged(read(v["snapshot"].take())?),
         "agent-task-conversation" => Event::TaskTalk(read(v)?),
-        "live-voice" => Event::Voice(read(v)?),
         "error" => Event::Error(v["message"].as_str()?.into()),
         _ => return None,
     })

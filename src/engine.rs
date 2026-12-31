@@ -55,11 +55,13 @@ impl Paths {
             engine: std::env::var_os("BOTS_ENGINE").map(PathBuf::from),
         }
     }
+    /// The engine to run: one given for development, the one inside this app, or else one downloaded.
     fn app(&self) -> PathBuf {
-        self.engine.clone().unwrap_or_else(|| self.root.join("engine").join(VERSION).join(APP))
+        let me = std::env::current_exe().unwrap_or_default();
+        self.engine.clone().or_else(|| inside(&me)).unwrap_or_else(|| self.root.join("engine").join(VERSION).join(APP))
     }
     pub fn installed(&self) -> bool {
-        self.app().join("Contents/MacOS/OpenBot").is_file()
+        program(&self.app()).is_file()
     }
     pub fn log(&self) -> PathBuf {
         self.root.join("engine.log")
@@ -160,6 +162,17 @@ pub fn install(paths: &Paths, report: impl Fn(Phase)) -> Result<()> {
     fs::rename(&staging, &place)?;
     fs::remove_file(&archive).ok();
     Ok(())
+}
+
+/// The engine inside the app this program is in: Contents/Helpers, next to Contents/MacOS.
+fn inside(me: &Path) -> Option<PathBuf> {
+    let app = me.parent()?.parent()?.join("Helpers").join(APP);
+    program(&app).is_file().then_some(app)
+}
+
+/// The engine's program: the one in OpenBot's app, or Mochis's own engine, which is a program by itself.
+fn program(app: &Path) -> PathBuf {
+    if app.is_file() { app.to_owned() } else { app.join("Contents/MacOS/OpenBot") }
 }
 
 fn output(command: &mut Command) -> Result<String> {
@@ -339,7 +352,7 @@ fn spawn(paths: &Paths, secret: &str) -> Result<Child> {
     }
     fs::write(data.join("openbot-telemetry-v1.json"), r#"{"version":1,"off":true}"#)?;
     let path = search_path();
-    let mut command = Command::new(paths.app().join("Contents/MacOS/OpenBot"));
+    let mut command = Command::new(program(&paths.app()));
     for (key, _) in std::env::vars_os() {
         if !inherited(&key.to_string_lossy()) {
             command.env_remove(key);
@@ -429,6 +442,20 @@ fn last_line(log: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_engine_inside_the_app_comes_first() {
+        let app = std::env::temp_dir().join(format!("mochis-inside-{}", std::process::id())).join("Mochis.app/Contents");
+        let me = app.join("MacOS/Mochis");
+        assert_eq!(inside(&me), None, "a build without one downloads it");
+        let engine = app.join("Helpers").join(APP);
+        fs::create_dir_all(engine.join("Contents/MacOS")).unwrap();
+        fs::write(engine.join("Contents/MacOS/OpenBot"), "").unwrap();
+        assert_eq!(inside(&me), Some(engine.clone()));
+        let own = engine.join("Contents/MacOS/OpenBot");
+        assert_eq!(program(&own), own, "an engine that is a program by itself");
+        fs::remove_dir_all(app.parent().unwrap().parent().unwrap()).ok();
+    }
 
     #[test]
     fn reads_the_engines_lines() {

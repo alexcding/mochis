@@ -20,6 +20,28 @@ install -m 755 "$helper" "$app/Contents/MacOS/mochis-computer-use"
 install -m 644 helper/LICENSE-Alma.txt "$app/Contents/Resources/Licenses/Alma.txt"
 install -m 644 LICENSE "$app/Contents/Resources/Licenses/Mochis.txt"
 install -m 644 licenses/OpenBot.md "$app/Contents/Resources/Licenses/OpenBot.md"
+install -m 644 licenses/OpenBot-NOTICE.txt "$app/Contents/Resources/Licenses/OpenBot-NOTICE.txt"
+# The engine, inside the app: ENGINE_APP if given (a build of our own), or OpenBot's signed release at the version
+# src/engine.rs pins, checked by its hash and OpenBot's signature. It goes in as it is, so its signature holds.
+engine="${ENGINE_APP:-}"
+if [ -z "$engine" ]; then
+  engine_version=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";/\1/p' src/engine.rs)
+  read -r engine_zip engine_sum < <(grep -o '("OpenBot-[^"]*-arm64.zip", "[0-9a-f]*"' src/engine.rs | sed -E 's/\("([^"]+)", "([0-9a-f]+)"/\1 \2/')
+  mkdir -p target/engine
+  if [ "$(shasum -a 256 "target/engine/$engine_zip" 2>/dev/null | cut -d' ' -f1)" != "$engine_sum" ]; then
+    curl -fsSL --proto '=https' --retry 3 -o "target/engine/$engine_zip" "https://github.com/openbot-hub/openbot/releases/download/v$engine_version/$engine_zip"
+    [ "$(shasum -a 256 "target/engine/$engine_zip" | cut -d' ' -f1)" = "$engine_sum" ] || { echo "The engine's download doesn't match its hash" >&2; exit 1; }
+  fi
+  engine="target/engine/$engine_version/OpenBot.app"
+  if [ ! -d "$engine" ]; then
+    rm -rf "target/engine/$engine_version"
+    ditto -xk "target/engine/$engine_zip" "target/engine/$engine_version"
+  fi
+  codesign --verify --deep --strict -R '=anchor apple generic and certificate leaf[subject.OU] = "ZTRDTUL87R"' "$engine"
+fi
+mkdir -p "$app/Contents/Helpers"
+# A clone, which takes no room on the same disk.
+cp -Rc "$engine" "$app/Contents/Helpers/Mochis Engine.app"
 install -m 644 avatars/LICENSE "$app/Contents/Resources/Licenses/Bloub.txt"
 install -m 644 fonts/OFL.txt "$app/Contents/Resources/Licenses/Inter.txt"
 install -m 644 phone/loro/LICENSE "$app/Contents/Resources/Licenses/Loro.txt"

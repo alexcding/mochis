@@ -969,16 +969,12 @@ pub fn composer(s: &State, k: &Kit, hint: &str) -> El {
     };
     let dot = |icon, title: &str, on: bool| composer_dot(s, k, icon, title, on);
     let dictating = s.dictating();
-    // With nothing to send, the button calls the bot instead.
-    let calls = empty && s.group.is_none() && s.open_bot().is_some() && s.talk.is_none() && s.hears() && !s.away_from_bots();
-    // In a group there is nobody to call, so it listens.
-    let speaks = empty && !running && !calls && s.group.is_none() && s.talk.is_none() && s.hears() && !s.away_from_bots();
+    // With nothing to send, the button listens instead.
+    let speaks = empty && !running && s.group.is_none() && s.talk.is_none() && s.hears() && !s.away_from_bots();
     let send = if dictating {
         dot(&super::CHECK, "Done", true).focusable(true).on_press(|s: &mut State| s.finish_dictation(false)).key("dictated")
     } else if running && empty {
         dot(&STOP, "Stop", true).focusable(true).on_press(State::stop).key("stop")
-    } else if calls {
-        dot(&super::WAVES, "Voice chat", true).focusable(true).on_press(State::call).key("call")
     } else if speaks {
         dot(&super::MIC_FULL, "Dictate", true).focusable(true).on_press(State::dictate).key("dictate")
     } else {
@@ -986,11 +982,10 @@ pub fn composer(s: &State, k: &Kit, hint: &str) -> El {
         if ready { button.focusable(true).on_press(State::send) } else { button }
     };
     let speak = match &s.talk {
-        Some(talk) if talk.bot.is_none() => {
+        Some(talk) => {
             let cancel = icon_button(&glyphs::CLOSE, "Cancel dictation", State::cancel_dictation, k).key("undictate");
             Some(row().h(28.0).gap(8.0).center_y().child(super::voice::waves(talk, k.c.text_base)).child(cancel))
         }
-        Some(_) => None,
         None => (empty && !running && !speaks).then(|| quiet_dot(k, &super::MIC_FULL, "Dictate", State::dictate).key("dictate")),
     };
     let attach = quiet_dot(
@@ -1094,7 +1089,6 @@ pub fn composer(s: &State, k: &Kit, hint: &str) -> El {
             .fill(k.c.surface_raised)
             .border(0.5, k.c.border_base)
             .shadow(2.0, 8.0, Color::BLACK.alpha(0.06))
-            .children(super::voice::bar(s, k))
             .children((!s.attachments.is_empty()).then(|| row().flex_wrap().px(6.0).gap(6.0).children(files)))
             .child(
                 row()

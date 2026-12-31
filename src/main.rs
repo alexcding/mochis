@@ -877,21 +877,6 @@ mod tests {
     }
 
     #[test]
-    fn a_call_has_its_controls() {
-        let mut window = window("call", true);
-        window.click("call-mute");
-        assert!(window.state.talk.as_ref().is_some_and(|t| t.muted));
-        window.click("call-captions");
-        window.frame(0.5);
-        assert!(window.state.prefs.captions_off && window.element_details("caption").is_none());
-        window.click("hang-up");
-        window.frame(0.5);
-        assert!(window.state.talk.is_none() && window.element_details("call-bar").is_none());
-        window.click("call");
-        assert!(window.state.talk.as_ref().is_some_and(|t| t.bot.as_deref() == Some("a")));
-    }
-
-    #[test]
     fn dictation_starts_and_stops_from_the_box() {
         let mut window = window("chat", false);
         window.click("dictate");
@@ -1206,6 +1191,12 @@ mod tests {
         window.state.engine.stop()
     }
 
+    /// The database of the engine that keeps its bots in `root`, and whether it is Mochis's own engine's.
+    fn engine_db(root: &std::path::Path) -> Option<(std::path::PathBuf, bool)> {
+        let (theirs, own) = (root.join("data/openbot.db"), root.join("data/mochis/bots.db"));
+        if own.is_file() { Some((own, true)) } else { theirs.is_file().then_some((theirs, false)) }
+    }
+
     /// The messages of a bot's chat that the user sees, counted.
     fn visible(api: &api::Api, bot: &str) -> usize {
         let (mut count, mut path) = (0, format!("/v1/agents/{}/conversation-page?limit=50", api::encode(bot)));
@@ -1386,16 +1377,32 @@ mod tests {
     fn the_bots_talk_in_the_language_picked() {
         let mut window = live_window();
         let rules = |w: &Runtime<State>| w.state.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/admin/host/shared-instructions", serde_json::json!({})).unwrap();
-        let mac = language::line(language::system());
+        let line = language::line(language::system());
+        let mac = if window.state.link.as_ref().unwrap().api.knows_mochis() { line } else { format!("{}\n{line}", language::IDENTITY) };
         wait(&mut window, "the Mac's language is told", |s| s.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/admin/host/shared-instructions", serde_json::json!({})).is_ok_and(|r| r["rules"].as_str() == Some(mac.as_str())));
         window.update(|s, _| s.set_language("fr"));
         wait(&mut window, "French is told", |s| {
             s.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/admin/host/shared-instructions", serde_json::json!({})).is_ok_and(|r| r["enabled"] == true && r["rules"].as_str().is_some_and(|t| t.contains("French") && t.matches("Language: ").count() == 1))
         });
-        say(&mut window, "Name one fruit, in one word.".into());
-        wait(&mut window, "it answers in French", |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && !m.text.is_empty()));
+        // No words, so no language of its own: the answer is in the one picked.
+        let asked = window.state.page.messages.len();
+        say(&mut window, "🍎 ❓ (1)".into());
+        wait(&mut window, "it answers in French", |s| s.turns.is_empty() && s.page.messages.len() >= asked + 2 && s.page.messages.last().is_some_and(|m| m.author == "assistant" && !m.text.is_empty()));
         let answer = window.state.page.messages.last().unwrap().text.to_lowercase();
-        assert!(["pomme", "banane", "fraise", "orange", "poire", "cerise", "mangue", "raisin", "ananas", "kiwi", "pêche", "citron"].iter().any(|f| answer.contains(f)), "{answer} {}", rules(&window));
+        let french = ["pomme", "je ", "tu ", "vous", "que ", "est", "pour", "une ", " le ", " la "];
+        assert!(french.iter().any(|w| answer.contains(w)) && !answer.contains("apple"), "{answer} {}", rules(&window));
+        // The user's mochi, by its name: not an OpenBot teammate, nor anyone's AI assistant.
+        window.update(|s, _| s.set_language("zh-Hans"));
+        wait(&mut window, "Chinese is told", |s| {
+            s.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/admin/host/shared-instructions", serde_json::json!({})).is_ok_and(|r| r["rules"].as_str().is_some_and(|t| t.contains("Chinese")))
+        });
+        let asked = window.state.page.messages.len();
+        say(&mut window, "你是谁？用一句话介绍你自己。".into());
+        wait(&mut window, "it says who it is", |s| s.turns.is_empty() && s.page.messages.len() >= asked + 2 && s.page.messages.last().is_some_and(|m| m.author == "assistant" && !m.text.is_empty()));
+        let answer = window.state.page.messages.last().unwrap().text.clone();
+        eprintln!("Who it is: {answer}");
+        let lower = answer.to_lowercase();
+        assert!(["openbot", "ai 助手", "ai助手", "assistant"].iter().all(|w| !lower.contains(w)) && answer.contains(window.state.open_bot().unwrap().name.as_str()) && lower.contains("mochi"), "{answer}");
         window.state.engine.stop()
     }
 
@@ -1693,7 +1700,7 @@ mod tests {
         // The database stays on the gateway, and what the other Mac keeps doesn't mix with an engine's.
         let found = std::process::Command::new("/usr/bin/find").arg(second.join("remote")).args(["-name", "*.db*", "-o", "-name", "*.sqlite*"]).output().unwrap();
         assert!(found.status.success() && found.stdout.is_empty(), "{}", String::from_utf8_lossy(&found.stdout));
-        assert!(second.join("remote/files.json").is_file() && root.join("data/openbot.db").is_file() && !root.join("remote").exists());
+        assert!(second.join("remote/files.json").is_file() && engine_db(&root).is_some() && !root.join("remote").exists());
 
         gateway.update(|s, _| {
             let id = s.macs.macs[0].id.clone();
@@ -1729,8 +1736,9 @@ mod tests {
         unsafe { std::env::set_var("BOTS_MACS_PLACE", "127.0.0.1:47831") };
         let replied: Check = |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.item_type == "agentMessage");
         let mut one = live_window();
+        let asked = one.state.page.messages.len();
         say(&mut one, "My favorite jam is marmalade. Say only: noted.".into());
-        wait(&mut one, "bot told", replied);
+        wait(&mut one, "bot told", move |s| s.page.messages.len() >= asked + 2 && replied(s));
         let folder = std::path::PathBuf::from(&one.state.bots[0].workspace_path);
         // Larger than one part of a copy, and different all the way.
         let large: Vec<u8> = (0..5_000_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
@@ -1757,7 +1765,13 @@ mod tests {
         api.post::<serde_json::Value>("/v1/channels/routines/create", weekly).unwrap();
         // The database says which routines run, also while the engine doesn't.
         let running = |root: &std::path::Path| {
-            let found = std::process::Command::new("/usr/bin/sqlite3").arg(root.join("data/openbot.db")).arg("select (select count(*) from projection_agent_routines where active = 1) || ' ' || (select count(*) from projection_channel_routines where active = 1)").output().unwrap();
+            let (db, own) = engine_db(root).expect("the engine's database");
+            let query = if own {
+                "select (select count(*) from routines where active = 1 and bot is not null) || ' ' || (select count(*) from routines where active = 1 and grp is not null)"
+            } else {
+                "select (select count(*) from projection_agent_routines where active = 1) || ' ' || (select count(*) from projection_channel_routines where active = 1)"
+            };
+            let found = std::process::Command::new("/usr/bin/sqlite3").arg(db).arg(query).output().unwrap();
             String::from_utf8_lossy(&found.stdout).trim().to_owned()
         };
         assert_eq!(running(&root), "2 1");
@@ -1801,7 +1815,9 @@ mod tests {
         fn both(from: &mut Runtime<State>, to: &mut Runtime<State>, what: &str, until: impl Fn(&State, &State) -> bool) -> Vec<String> {
             let (start, mut seen) = (std::time::Instant::now(), vec![]);
             while !until(&from.state, &to.state) {
-                assert!(start.elapsed().as_secs() < 90, "{what}: {:?} {:?} {:?} {seen:?}", to.state.macs.fault, to.state.phase, from.state.phase);
+                let checking = to.state.macs.migrating.as_ref().and_then(|m| m.step.as_ref()).map(|s| s.words.clone());
+                assert!(start.elapsed().as_secs() < 90, "{what}: {:?} {:?} {:?} {seen:?} checking: {checking:?} notice: {:?} gateway {} server {} offer {} settings {:?}", to.state.macs.fault, to.state.phase, from.state.phase, to.state.notice,
+                    to.state.macs.gateway.is_some(), to.state.macs.server.is_some(), to.state.macs.migrating.is_some(), to.state.settings);
                 from.frame(0.05);
                 to.frame(0.05);
                 if let Some(moving) = &to.state.macs.moving
@@ -1843,7 +1859,7 @@ mod tests {
         let moved = std::path::PathBuf::from(&new.workspace_path);
         assert!(moved.starts_with(&second) && std::fs::read(moved.join("large.bin")).unwrap() == large);
         assert_eq!(std::fs::read_to_string(moved.join("plan.txt")).unwrap(), "Friday", "the last edit came along");
-        assert!(second.join("data/openbot.db").is_file() && root.join("remote").is_dir());
+        assert!(engine_db(&second).is_some() && root.join("remote").is_dir());
         both(&mut one, &mut two, "its own copy is gone", |_, _| !here.exists() && std::fs::read_dir(second.join("remote/chats")).map_or(0, |all| all.count()) == 0);
         two.update(|s, _| {
             s.settings = None;
@@ -1883,8 +1899,9 @@ mod tests {
         unsafe { std::env::set_var("BOTS_CLOUD", &cloud) };
         let replied: Check = |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.item_type == "agentMessage");
         let mut old = live_window();
+        let asked = old.state.page.messages.len();
         say(&mut old, "My favorite jam is marmalade. Say only: noted.".into());
-        wait(&mut old, "bot told", replied);
+        wait(&mut old, "bot told", move |s| s.page.messages.len() >= asked + 2 && replied(s));
         // Larger than one part of a copy, and different all the way.
         let large: Vec<u8> = (0..5_000_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
         std::fs::write(std::path::Path::new(&old.state.bots[0].workspace_path).join("large.bin"), &large).unwrap();
@@ -2038,9 +2055,11 @@ mod tests {
         use std::time::{Duration, Instant};
         let mut window = live_window();
         let target = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(format!("bots-live-test-{}", std::process::id()));
+        // Its reply, and not the one before it.
+        let asked = window.state.page.messages.len();
         say(&mut window, format!("Run exactly this shell command once: touch {}\nIf it is refused, just say so.", target.display()));
         wait(&mut window, "command tried", |s| {
-            s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.item_type == "agentMessage")
+            s.turns.is_empty() && s.page.messages.len() >= asked + 2 && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.item_type == "agentMessage")
         });
         let made = target.exists();
         std::fs::remove_file(&target).ok();

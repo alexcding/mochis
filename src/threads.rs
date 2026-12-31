@@ -1,6 +1,5 @@
 //! Threads: a side talk that starts from one of a bot's messages. It knows the chat up to there, and
 //! the chat goes on without it.
-use crate::alerts::Why;
 use crate::state::{Chat, Panel, State};
 use crate::types::*;
 use rune::TextEdit;
@@ -174,7 +173,7 @@ impl State {
             if was && task.outcome == "completed" && task.origin == "user" {
                 let last = self.thread(&task.id).and_then(|t| t.messages.iter().rev().find(|m| m.author == "assistant"));
                 let words = last.map_or_else(|| format!("It answered in “{}”.", task.title), |m| m.text.clone());
-                self.alert(Chat::Bot(now.bot_id.clone()), Why::Done, &words)
+                self.alert(Chat::Bot(now.bot_id.clone()), &words)
             }
         }
         if self.open != Some(Chat::Bot(now.bot_id)) {

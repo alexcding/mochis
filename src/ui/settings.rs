@@ -209,7 +209,7 @@ fn general(s: &State, k: &Kit, popups: &mut Vec<El>) -> El {
             s.prefs.mac_dictates = !s.prefs.mac_dictates;
             s.save_prefs()
         };
-        let about = "What you dictate goes to OpenAI, through your Codex account. With this off, the Mac's own Dictation takes it down. Voice chat always uses Codex.";
+        let about = "What you dictate goes to OpenAI, through your Codex account. With this off, the Mac's own Dictation takes it down.";
         group(k, "Dictation", [setting(k, "Dictate with Codex", about, switch(k, "codex-dictates", "Dictate with Codex", !s.prefs.mac_dictates, flip))])
     });
     let language = {
@@ -226,17 +226,6 @@ fn general(s: &State, k: &Kit, popups: &mut Vec<El>) -> El {
         .children(dictation)
         .child(col().w_full().gap(12.0).child(group(k, &format!("Tools on {}", s.their_mac()), tools(s, k).chain(more))).child(col().w_full().px(14.0).child(label(note, k.ty.small, k.c.text_faint).wrap())))
         .children(limits(s, k))
-}
-
-/// The list of voices a call can have.
-pub fn voices(s: &State, key: &str, k: &Kit, popups: &mut Vec<El>) -> El {
-    let title = |name: &str| name[..1].to_uppercase() + &name[1..];
-    let all = [SelectOption::new("", "Automatic")].into_iter().chain(crate::voice::VOICES.iter().map(|v| SelectOption::new(*v, title(v)))).collect();
-    let choose = |s: &mut State, voice: &str| {
-        s.prefs.voice = voice.into();
-        s.save_prefs()
-    };
-    pick(s, key, "Voice", all, &s.prefs.voice, choose, k, popups)
 }
 
 /// The page for the user's phone.

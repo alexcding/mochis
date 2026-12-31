@@ -42,7 +42,7 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     top = top.child(round(&glyphs::CLOSE, "Close", State::toggle_details, k).key("panel-close"));
     let body = match &s.panel {
         _ if !is_bot => group(s, k),
-        Panel::Home | Panel::Members => home_page(s, k, layer),
+        Panel::Home | Panel::Members => home_page(s, k),
         Panel::Settings => settings(s, k, layer),
         Panel::Memory => memory(s, k, layer),
         Panel::Screen => browser(s, k),
@@ -159,7 +159,7 @@ fn about(s: &State, k: &Kit, bot: &Bot) -> Option<El> {
     Some(card(k).key("about").px(12.0).py(8.75).gap(8.0).child(job).children(save))
 }
 
-fn home_page(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+fn home_page(s: &State, k: &Kit) -> El {
     let Some(bot) = s.open_bot() else { return col() };
     // Paused ones go last.
     let (on, paused): (Vec<_>, Vec<_>) = s.routines.iter().partition(|r| r.active);
@@ -244,19 +244,6 @@ fn home_page(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(card(k).key("computer").child(computer))
         // Why the gateway's screen isn't on the card, such as a setting to turn on there.
         .children(why_not.map(|why| col().w_full().px(14.0).pt(2.0).child(label(why, k.ty.small, k.c.text_muted).wrap().w_full().min_w(0.0)).key("screen-why")))
-        .children(voice(s, k, layer).into_iter().flatten())
-}
-
-/// The voice of a call. Every bot has the same one.
-fn voice(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<[El; 2]> {
-    s.hears().then(|| {
-        let mut small = k.clone();
-        (small.ty.ui, small.ty.ui_medium, small.ty.ui_compact) = (k.ty.small, k.ty.small, k.ty.small);
-        let choose = row().child(super::settings::voices(s, "panel-voice", &small, layer));
-        let choose = row().h(24.0).center_y().radius(6.0).border(0.5, k.c.border_base).child(choose);
-        let line = row().w_full().min_h(39.0).pl(12.0).pr(8.0).gap(8.0).center_y().child(label("Voice", k.ty.small, k.c.text_base).grow(1.0)).child(choose);
-        [heading(k, "Voice chat"), card(k).key("voice").child(line)]
-    })
 }
 
 /// Something worth setting up, until there is a routine or the user hides it.

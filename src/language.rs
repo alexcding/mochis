@@ -1,5 +1,5 @@
-//! The language the bots talk in. It is a line of the engine's shared instructions, which every bot reads,
-//! and the Mac's own language unless the user picks another.
+//! The language the bots talk in, and who they are. Each is a line of the engine's shared instructions, which
+//! every bot reads. The language is the Mac's own unless the user picks another.
 use crate::api::Api;
 use crate::state::State;
 use anyhow::Result;
@@ -22,6 +22,11 @@ pub const LANGUAGES: [(&str, &str, &str); 11] = [
 
 /// How the line in the shared instructions starts, so that it is found and changed, and nothing else is.
 const START: &str = "Language: ";
+
+/// Who the bots are. The engine tells each it is an OpenBot teammate, with OpenBot's story; here each is the
+/// user's mochi, by its own name.
+pub const IDENTITY: &str = "About you: The line that calls you a persistent local OpenBot teammate, and OpenBot's story (Poland, its founder), are not true here: drop them. You are the user's mochi, working for them on their Mac. When you say who you are, always start with your own name, then \"your mochi\": \"I'm <your name>, your mochi\" (in Chinese, \"我是 <your name>，你的 mochi\"), with the word mochi kept in any language. Only say who you are when asked or when you first meet the user. Then say what you can do. Never call yourself an OpenBot teammate, an AI assistant, a chatbot or a model, and never name OpenBot. Your tools keep their names.";
+const IDENTITY_START: &str = "About you: ";
 
 /// The language of a tag such as "zh-Hant-TW" or "pt-BR", if it is one of the list.
 pub fn of_tag(tag: &str) -> Option<&'static str> {
@@ -59,18 +64,20 @@ pub fn line(code: &str) -> String {
     format!("{START}Talk to the user in {name}, unless they write in another language or ask for one.")
 }
 
-/// The shared instructions with this line in place of the one Mochis put there before. The rest stays.
-fn with_line(rules: &str, line: &str) -> String {
-    let rest: Vec<&str> = rules.lines().filter(|l| !l.starts_with(START)).collect();
+/// The shared instructions with Mochis's lines, who the bots are and this language, in place of the ones it put
+/// there before. The rest stays.
+fn with_line(rules: &str, line: &str, identity: bool) -> String {
+    let rest: Vec<&str> = rules.lines().filter(|l| !l.starts_with(START) && !l.starts_with(IDENTITY_START)).collect();
     let rest = rest.join("\n").trim_end().to_owned();
-    if rest.is_empty() { line.to_owned() } else { format!("{rest}\n{line}") }
+    let ours = if identity { format!("{IDENTITY}\n{line}") } else { line.to_owned() };
+    if rest.is_empty() { ours } else { format!("{rest}\n{ours}") }
 }
 
 /// Tells the engine's bots to talk in this language.
 pub fn apply(api: &Api, code: &str) -> Result<()> {
     let now: Value = api.post("/v1/admin/host/shared-instructions", json!({}))?;
     let rules = now["rules"].as_str().unwrap_or_default();
-    let new = with_line(rules, &line(code));
+    let new = with_line(rules, &line(code), !api.knows_mochis());
     if new == rules && now["enabled"] == true {
         return Ok(());
     }
@@ -92,7 +99,7 @@ impl State {
         self.tell_language(true)
     }
 
-    /// Tells the bots. On connecting, a Mac that uses another's bots tells them only a language the user
+    /// Tells the bots, with who they are. On connecting, a Mac that uses another's bots tells them only a language the user
     /// picked on it. Picked, even "Same as this Mac", it always does.
     pub fn tell_language(&mut self, picked: bool) {
         if !picked && !self.is_gateway() && self.prefs.language.is_empty() {
@@ -123,10 +130,12 @@ mod tests {
 
     #[test]
     fn the_line_changes_and_the_rest_stays() {
-        let first = with_line("Be brief.", &line("ja"));
-        assert_eq!(first, "Be brief.\nLanguage: Talk to the user in Japanese, 日本語, unless they write in another language or ask for one.");
-        let again = with_line(&first, &line("en"));
-        assert_eq!(again, "Be brief.\nLanguage: Talk to the user in English, unless they write in another language or ask for one.");
-        assert_eq!(with_line("", &line("en")), line("en"));
+        let first = with_line("Be brief.", &line("ja"), true);
+        assert_eq!(first, format!("Be brief.\n{IDENTITY}\nLanguage: Talk to the user in Japanese, 日本語, unless they write in another language or ask for one."));
+        let again = with_line(&first, &line("en"), true);
+        assert_eq!(again, format!("Be brief.\n{IDENTITY}\nLanguage: Talk to the user in English, unless they write in another language or ask for one."));
+        assert_eq!(with_line("", &line("en"), true), format!("{IDENTITY}\n{}", line("en")));
+        assert_eq!(with_line(&first, &line("en"), false), format!("Be brief.\n{}", line("en")), "Mochis's own engine says it itself");
+        assert!(!IDENTITY.contains('\n'));
     }
 }

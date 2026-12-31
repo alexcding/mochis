@@ -4,7 +4,6 @@ use crate::browser;
 use crate::engine::Phase;
 use crate::avatar::{self, Look, Mood};
 use crate::forms::{BotForm, GroupForm, Sheet};
-use crate::alerts::Why;
 use crate::find::{self, Find};
 use crate::prefs::{self, Prefs, Theme};
 use crate::rules::{self, Rule};
@@ -212,14 +211,12 @@ pub struct State {
     pub settling: HashSet<String>,
     /// Answers picked so far, by request and question.
     pub answers: HashMap<(String, String), Vec<String>>,
-    /// The voice chat or dictation that is on, and how many there have been.
+    /// The dictation that is on, and how many there have been.
     pub talk: Option<crate::voice::Talk>,
     pub talks: u64,
     /// What is ticked and typed for each open question, by request and question. Each has its own, so
     /// that a password meant for one is never in the box of another.
     pub replies: HashMap<(String, String), Typed>,
-    /// Calls that are over. The engine can still have something to say about them.
-    pub hung_up: HashSet<String>,
 
     pub composer: TextEdit,
     pub drafts: HashMap<Chat, Draft>,
@@ -372,7 +369,6 @@ impl State {
             talks: 0,
             answers: HashMap::new(),
             replies: HashMap::new(),
-            hung_up: HashSet::new(),
             composer: TextEdit::new(""),
             drafts: HashMap::new(),
             attachments: vec![],
@@ -893,7 +889,7 @@ impl State {
             leaving.changed |= matches!(event, Event::ConversationChanged(_) | Event::TurnEnded(_) | Event::ChannelsChanged(_) | Event::MemoriesChanged(_) | Event::RoutinesChanged(_) | Event::TasksChanged(_))
         }
         if let Some(kept) = &self.macs.kept
-            && !matches!(event, Event::Delta(_) | Event::Progress(_) | Event::Browser(_) | Event::Voice(_) | Event::Usage(_))
+            && !matches!(event, Event::Delta(_) | Event::Progress(_) | Event::Browser(_) | Event::Usage(_))
         {
             kept.changed()
         }
@@ -953,7 +949,7 @@ impl State {
                 let known = self.prompts.iter().any(|p| p.request_id == prompt.request_id);
                 self.prompts.retain(|p| p.request_id != prompt.request_id);
                 if let Some(first) = prompt.questions.first().filter(|_| !known) {
-                    self.alert(Chat::Bot(prompt.bot_id.clone()), Why::Asks, &first.question)
+                    self.alert(Chat::Bot(prompt.bot_id.clone()), &first.question)
                 }
                 self.prompts.push(prompt);
             }
@@ -968,7 +964,7 @@ impl State {
                 let known = self.takeovers.iter().any(|t| t.request_id == takeover.request_id);
                 self.takeovers.retain(|t| t.request_id != takeover.request_id);
                 if !known {
-                    self.alert(Chat::Bot(takeover.bot_id.clone()), Why::Asks, "It needs you in its browser.")
+                    self.alert(Chat::Bot(takeover.bot_id.clone()), "It needs you in its browser.")
                 }
                 self.takeovers.push(takeover);
             }
@@ -990,7 +986,6 @@ impl State {
             }
             Event::TasksChanged(now) => self.tasks_changed(now),
             Event::TaskTalk(talk) => self.thread_said(talk),
-            Event::Voice(line) => self.voice_line(line),
             Event::Error(message) => self.notice = Some(message),
         }
     }
@@ -1056,7 +1051,7 @@ impl State {
             over.then(|| (c.id.clone(), format!("{}: {}", last.author_name, last.text)))
         });
         for (id, words) in news.collect::<Vec<_>>() {
-            self.alert(Chat::Channel(id), Why::Done, &words)
+            self.alert(Chat::Channel(id), &words)
         }
     }
 
@@ -1682,12 +1677,7 @@ impl State {
         (self.composer.anchor, self.composer.focus, self.composer.focused) = (end, end, true);
     }
 
-    /// Puts back the words of a message that didn't go, ahead of anything typed since.
-    pub fn unsend(&mut self, chat: Chat, text: String) {
-        self.put_back(chat, Draft { text, ..Default::default() })
-    }
-
-    /// As `unsend`, with the message's files and what it replied to.
+    /// Puts back a message that didn't go, with its files and what it replied to, ahead of anything typed since.
     pub fn put_back(&mut self, chat: Chat, sent: Draft) {
         let join = |now: &str| match (&*sent.text, now.trim().is_empty()) {
             ("", _) => now.to_owned(),
@@ -2145,9 +2135,9 @@ mod tests {
     fn a_message_that_fails_comes_back() {
         let mut s = sample();
         s.composer = TextEdit::new("next");
-        s.unsend(Chat::Bot("a".into()), "first".into());
+        s.put_back(Chat::Bot("a".into()), Draft { text: "first".into(), ..Default::default() });
         assert_eq!(s.composer.text, "first\nnext");
-        s.unsend(Chat::Bot("g".into()), "for Grace".into());
+        s.put_back(Chat::Bot("g".into()), Draft { text: "for Grace".into(), ..Default::default() });
         s.show(Chat::Bot("g".into()));
         assert_eq!(s.composer.text, "for Grace");
         // Its files and what it replied to come back too, in its own chat.

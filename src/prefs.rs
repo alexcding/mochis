@@ -40,9 +40,6 @@ pub struct Prefs {
     pub unsuggested: Vec<String>,
     /// Chats that never show a notification.
     pub muted: Vec<String>,
-    /// The voice of a call. Empty leaves it to Codex.
-    pub voice: String,
-    pub captions_off: bool,
     /// Whether the Mac takes dictation, even with Codex signed in.
     pub mac_dictates: bool,
     /// The user's standing answers.

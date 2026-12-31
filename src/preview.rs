@@ -156,14 +156,10 @@ pub const SCENES: &[Scene] = &[
         s.settings = Some(Pane::Permissions);
         s.rule = Some(Default::default())
     }),
-    ("call", |s| {
-        chat(s);
-        talk(s, Some("a".into()))
-    }),
     ("dictation", |s| {
         chat(s);
         s.composer = rune::TextEdit::new("Ask Grace to move the review to Friday, and");
-        talk(s, None)
+        talk(s)
     }),
     ("phone", |s| {
         chat(s);
@@ -359,15 +355,13 @@ pub const SCENES: &[Scene] = &[
     ("failed", |s| s.phase = Phase::Failed("The engine can't open its database.".into())),
 ];
 
-/// A call with a bot, or a dictation, that has been on for a while.
-fn talk(s: &mut State, bot: Option<String>) {
-    let mut talk = crate::voice::Talk::new(0, bot, s.composer.text.clone());
-    talk.now = crate::voice::Now::Speaking;
+/// A dictation that has been on for a while.
+fn talk(s: &mut State) {
+    let mut talk = crate::voice::Talk::new(0, s.composer.text.clone());
+    talk.now = crate::voice::Now::Listening;
     talk.since = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(14));
     talk.levels = [2, 4, 3, 8, 15, 30, 42, 24, 50, 36, 17, 30, 11, 22, 6, 11, 4, 3, 6, 2, 1, 1].iter().map(|n| *n as f32 / 200.0).collect();
-    s.talk = Some(talk);
-    let line = |role: &str, text: &str| crate::types::VoiceLine { kind: "transcript".into(), role: role.into(), text: text.into(), last: true, ..Default::default() };
-    s.voice_line(line("assistant", "The site is ready. Want me to read you the changelog?"))
+    s.talk = Some(talk)
 }
 
 fn branch() -> Value {
