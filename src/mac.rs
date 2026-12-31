@@ -180,6 +180,12 @@ pub fn near_pointer(width: f64, height: f64) -> Option<(f64, f64)> {
     Some((left, top - above))
 }
 
+/// Whether what AppKit is handling now came from the keyboard, as a menu's shortcut does, rather than a click.
+pub fn from_keyboard() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    NSApplication::sharedApplication(mtm).currentEvent().is_some_and(|e| e.r#type() == objc2_app_kit::NSEventType::KeyDown)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -408,14 +408,23 @@ fn delete(s: &State, k: &Kit, target: &Target) -> Dialog {
             (format!("Delete {name}?"), "It stops running. You can't undo this.")
         }
     };
+    // As the Mac asks: the question and what it means on the left, and the two answers under them. Escape or
+    // Cancel closes it.
     let ends = row()
         .w_full()
-        .pt(20.0)
-        .gap(8.0)
-        .child(wide(k, "cancel", "Cancel", k.c.text_base.alpha(if k.dark { 0.12 } else { 0.08 }), k.c.text_base, true, close))
-        .child(wide(k, "delete", "Delete", k.c.danger.fg, Color::WHITE, true, State::delete));
-    let body = col().w_full().px(12.0).pt(8.0).items_center().child(label(body, k.ty.ui, k.c.text_muted).wrap().w_full().min_w(0.0).align(rune::Align::Center).key("delete-words"));
-    sheet(k, Dialog::alert("delete-sheet", title.clone()).width(360.0), &title, body, ends)
+        .pt(22.0)
+        .gap(10.0)
+        .child(wide(k, "cancel", "Cancel", k.c.text_base.alpha(if k.dark { 0.12 } else { 0.07 }), k.c.text_base, true, close).h(36.0).radius(18.0))
+        .child(wide(k, "delete", "Delete", delete_red(k), Color::WHITE, true, State::delete).h(36.0).radius(18.0));
+    let heading = label(&title, TextStyle::new(17.0, 500.0), k.c.text_base).wrap().w_full().min_w(0.0).key("delete-title");
+    let words = label(body, TextStyle::new(14.5, 400.0), k.c.text_muted).wrap().w_full().min_w(0.0).key("delete-words");
+    let all = col().w_full().px(22.0).pt(22.0).pb(18.0).gap(10.0).child(heading).child(words).child(ends);
+    Dialog::alert("delete-sheet", title).width(340.0).header(false).body_padded(false).child(all)
+}
+
+/// A clear red for a button that deletes, as the Mac's own. The theme's danger color is too dark for a fill.
+fn delete_red(k: &Kit) -> Color {
+    rune::hex(if k.dark { "#e5484d" } else { "#dc4446" }).unwrap_or(k.c.danger.fg)
 }
 
 pub fn capital(word: &str) -> String {

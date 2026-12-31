@@ -118,7 +118,12 @@ pub fn keys(event: &KeyEvent) -> Option<Vec<Value>> {
     let key = |action: &str, key: &str, code: &str, text: &str| {
         json!({"type": "key", "action": action, "key": key, "code": code, "text": text, "modifiers": modifiers})
     };
-    let named = match &event.key {
+    // On a Mac, a letter typed with Cmd comes as a command.
+    let command = match &event.key {
+        Key::Command(c) => Some(Key::Text(c.to_string())),
+        _ => None,
+    };
+    let named = match command.as_ref().unwrap_or(&event.key) {
         Key::Text(text) => {
             // Cmd-Q, Cmd-W and the rest belong to the app, apart from the editing ones.
             if event.mods.cmd && !["a", "c", "v", "x", "z"].contains(&text.as_str()) {

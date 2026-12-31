@@ -15,6 +15,8 @@ mod forms;
 mod keep;
 mod mac;
 mod language;
+mod look;
+mod video;
 mod macs;
 mod motion;
 mod market;
@@ -130,9 +132,16 @@ fn picked(app: &rune::AppHandle<State>, pick: mac::Pick) {
     }
     app.update(move |s, tx| match pick {
         mac::Pick::PointAndChat => open_quick(s, tx),
-        mac::Pick::Bot(id) => s.show(state::Chat::Bot(id)),
+        // Whatever is picked shows, so the gateway's screen goes back on the card.
+        mac::Pick::Bot(id) => {
+            s.close_look();
+            s.show(state::Chat::Bot(id))
+        }
+        mac::Pick::Settings => {
+            s.close_look();
+            s.open_settings(Pane::General)
+        }
         mac::Pick::Open => {}
-        mac::Pick::Settings => s.open_settings(Pane::General),
         mac::Pick::Quit => tx.quit(),
     })
 }
@@ -146,6 +155,7 @@ fn hear_clicks(app: Option<rune::AppHandle<State>>) {
         app.focus();
         app.update(move |s, _| {
             (s.settings, s.jump) = (None, None);
+            s.close_look();
             s.hide_code();
             s.show(chat)
         })
@@ -193,9 +203,23 @@ fn app() -> App<State> {
         .standard_menus()
         // Bots keep working and routines keep running with the window closed.
         .keep_running()
-        .on_quit(|s, _| s.engine.stop());
-    let app = COMMANDS.iter().fold(app, |app, (menu, title, keys, act)| {
-        app.menu_item(MenuItem::new(*title, *act).menu(*menu).key_equivalent(shortcut(keys)))
+        .on_quit(|s, _| s.engine.stop())
+        // The gateway's screen stops while no one can see it, and comes back with the window.
+        .on_visibility(|s, visible, tx| {
+            s.visible = visible;
+            s.watch();
+            if s.look_shown() {
+                tx.focus_when_shown("look", false)
+            }
+        });
+    // While the gateway's screen fills the window, a command's shortcut is the gateway's, or the screen makes way.
+    let app = COMMANDS.iter().fold(app, |app, &(menu, title, keys, act)| {
+        let item = MenuItem::with_action(title, move |s: &mut State, tx: &mut Tx| {
+            if !s.screen_takes(keys, mac::from_keyboard()) {
+                act(s, tx)
+            }
+        });
+        app.menu_item(item.menu(menu).key_equivalent(shortcut(keys)))
     });
     let handle = app.handle();
     app.on_ready(move |_| {
@@ -1471,6 +1495,94 @@ mod tests {
         wait(&mut other, "the first Mac's bot shows", |s| !s.is_gateway() && s.phase == Phase::Ready && s.bots.len() == 1 && s.ready());
         wait(&mut gateway, "the first Mac lists it", |s| s.macs.macs.len() == 1);
         assert_ne!(gateway.state.macs.code.as_deref().map(|c| c.split_once('@').unwrap().0.to_owned()), None, "the next Mac gets a new code");
+
+        // The bot's computer is the gateway: its screen shows on the card while the details are open, once the
+        // gateway lets it, and fills the window when the card is pressed.
+        let bot = other.state.bots[0].id.clone();
+        other.update(move |s, _| {
+            s.settings = None;
+            s.show(state::Chat::Bot(bot));
+            s.inspector.set_open(true);
+            s.show_panel(Panel::Home)
+        });
+        // The gateway's window answers whether it may, so both run.
+        let both = |other: &mut Runtime<State>, gateway: &mut Runtime<State>, what: &str, done: &dyn Fn(&State) -> bool| {
+            let start = std::time::Instant::now();
+            while !done(&other.state) {
+                assert!(start.elapsed() < std::time::Duration::from_secs(30), "{what}: {:?}", other.state.look.as_ref().map(|l| (l.fault.clone(), l.frame.is_some())));
+                other.frame(0.016);
+                gateway.frame(0.016);
+                std::thread::sleep(std::time::Duration::from_millis(30))
+            }
+        };
+        both(&mut other, &mut gateway, "the gateway says it doesn't show its screen", &|s| s.look.as_ref().and_then(|l| l.fault.as_deref()).is_some_and(|f| f.contains("doesn't show its screen")));
+        other.frame(0.016);
+        assert!(other.presented("screen-state").is_some() && other.presented("screen-why").is_some(), "the card says why");
+        gateway.update(|s, _| s.flip_mac_screen());
+        // The card tries again by itself.
+        both(&mut other, &mut gateway, "the screen, or why not, comes", &|s| s.look.as_ref().is_some_and(|l| l.picture().is_some() || l.fault.as_deref().is_some_and(|f| !f.contains("doesn't show its screen"))));
+        let shown = other.state.look.as_ref().unwrap().picture().is_some();
+        // A gateway as new as this one sends HEVC video, not pictures.
+        assert!(!shown || other.state.look.as_ref().unwrap().video.is_some(), "video, not pictures");
+        // Video from a helper that can encode it, pictures otherwise; the test's helper is this project's.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        for _ in 0..20 {
+            other.frame(0.016);
+            gateway.frame(0.016);
+        }
+        eprintln!("The gateway's screen: {}", other.state.look.as_ref().map(|l| l.fault.clone().unwrap_or(if l.video.is_some() { format!("video {:?}", l.video) } else { "a picture".into() })).unwrap());
+        other.frame(0.016);
+        other.click("screen-preview");
+        other.frame(0.016);
+        other.frame(0.016);
+        assert!(other.state.look.as_ref().is_some_and(|l| l.full));
+        if shown {
+            // Filling the window asks for a sharper video, which starts again at that size.
+            both(&mut other, &mut gateway, "the sharper video", &|s| s.look.as_ref().and_then(|l| l.video).is_some_and(|(w, _)| w > 320.0));
+            eprintln!("The full view: {:?}", other.state.look.as_ref().unwrap().video);
+        }
+        assert!(other.presented(if shown { "look-screen" } else { "look-words" }).is_some());
+        // It only watches until control is taken, and Stop gives it back.
+        assert!(!other.state.look.as_ref().unwrap().control);
+        if shown {
+            other.click("look-take");
+            other.frame(0.016);
+            assert!(other.state.look.as_ref().unwrap().control && other.presented("look-stop").is_some());
+            // A menu's shortcut is the gateway's while in control, and opens nothing here.
+            other.update(|s, _| assert!(s.screen_takes("cmd+n", true)));
+            assert!(other.state.look.as_ref().is_some_and(|l| l.full) && other.state.creating.is_none());
+            other.click("look-stop");
+            other.frame(0.016);
+            assert!(!other.state.look.as_ref().unwrap().control && other.presented("look-take").is_some());
+        } else {
+            assert!(other.presented("look-back").is_some());
+        }
+        // Off screen, nothing is streamed; back on screen, the screen fills the window again.
+        other.update(|s, _| {
+            s.visible = false;
+            s.watch()
+        });
+        assert!(other.state.look.is_none(), "it stops while the window is hidden");
+        other.update(|s, _| {
+            s.visible = true;
+            s.watch()
+        });
+        assert!(other.state.look.as_ref().is_some_and(|l| l.full && !l.control), "it fills the window again");
+        if shown {
+            both(&mut other, &mut gateway, "the video again", &|s| s.look.as_ref().is_some_and(|l| l.video.is_some()));
+        }
+        other.click("look-close");
+        other.frame(0.016);
+        assert!(other.state.look.as_ref().is_some_and(|l| !l.full), "back on the card, still live");
+        // While only watching, a menu command first puts the screen back on the card, so what it does shows.
+        other.click("screen-preview");
+        other.frame(0.016);
+        other.update(|s, _| assert!(!s.screen_takes("cmd+,", false)));
+        assert!(other.state.look.as_ref().is_some_and(|l| !l.full && !l.control));
+        other.update(|s, _| s.inspector.set_open(false));
+        other.update(|s, _| s.watch());
+        assert!(other.state.look.is_none(), "it stops with the details");
+        gateway.update(|s, _| s.flip_mac_screen());
 
         // The sidebar is the same on both, whichever Mac arranges it. Folding stays with each.
         let names = |s: &State| s.prefs.sections.iter().map(|s| s.name.clone()).collect::<Vec<_>>();

@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "bots"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "block2",
@@ -1455,6 +1455,7 @@ dependencies = [
  "rune-host",
  "rune-image",
  "rune-json",
+ "rune-media-av",
  "rune-motion",
  "rune-preview",
  "rune-runtime",
@@ -1794,6 +1795,7 @@ dependencies = [
  "rune-image",
  "rune-json",
  "rune-layout",
+ "rune-media-surface",
  "rune-motion",
  "rune-paint",
  "rune-present",
@@ -1830,6 +1832,7 @@ dependencies = [
  "rune-el",
  "rune-image",
  "rune-layout",
+ "rune-media-surface",
  "rune-motion",
  "rune-paint",
  "rune-present",

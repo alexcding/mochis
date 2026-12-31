@@ -68,7 +68,7 @@ fn heading(k: &Kit, title: &str) -> El {
 }
 
 /// Something in the details that opens when pressed.
-fn opens(k: &Kit, key: String, title: String, press: impl Fn(&mut State) + 'static) -> El {
+fn opens<M>(k: &Kit, key: String, title: String, press: impl rune::IntoPressHandler<M>) -> El {
     row()
         .key(key)
         .w_full()
@@ -172,7 +172,7 @@ fn home_page(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             .on_toggle(move |s: &mut State| s.set_routine_active(&flip, !active));
         // A run stopped the routine, so it wants a look.
         let alert = (!r.paused_by_run.is_null()).then(|| el().absolute(12.0, 0.0).size(7.0, 7.0).radius(3.5).fill(k.c.warning.icon).label("Needs attention"));
-        opens(k, format!("routine-{id}"), r.name.clone(), move |s| s.show_panel(Panel::Routine(id.clone())))
+        opens(k, format!("routine-{id}"), r.name.clone(), move |s: &mut State| s.show_panel(Panel::Routine(id.clone())))
             .child(el().size(18.0, 18.0).child(rune::icon(if active { &glyphs::CLOCK } else { &PAUSE }, 18.0).color(k.c.icon_muted)).children(alert))
             .child(
                 col()
@@ -190,9 +190,20 @@ fn home_page(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         routines
     };
     let new = small(&glyphs::PLUS, "New routine", |s| s.sheet = Sheet::Routine(RoutineForm::new(None)), k).key("new-routine");
-    let awake = s.browser.tabs.iter().any(|t| t.owner_bot_id == bot.id);
+    // On a Mac that uses a gateway, the bot's computer is the gateway, live.
+    let far = s.macs.gateway.is_some();
+    let gateway = s.look.as_ref().filter(|l| far && l.picture().is_some());
+    gateway.inspect(|l| l.seen());
+    let live = gateway.and_then(|l| l.frame.as_ref());
+    let awake = gateway.is_some() || s.browser.tabs.iter().any(|t| t.owner_bot_id == bot.id);
     let mut screen = el().w(64.0).h(40.0).radius(8.0).continuous_corners().border(0.5, k.c.border_muted).fill(k.c.layer_03);
-    screen = match s.view.as_ref().and_then(|v| v.frame.as_ref()) {
+    screen = match live.or(s.view.as_ref().and_then(|v| v.frame.as_ref()).filter(|_| !far)) {
+        // The gateway's screen is blurred on the card, as it is only a sign of life there.
+        _ if gateway.is_some_and(|l| l.video.is_some()) => {
+            let look = gateway.unwrap();
+            screen.native_surface(&look.surface, rune::SurfaceFit::Fill).clip_x().clip_y().child(el().w_full().h_full().radius(8.0).backdrop_blur(4.0))
+        }
+        Some(frame) if live.is_some() => screen.pixels(frame.image.pixels()).clip_x().clip_y().child(el().w_full().h_full().radius(8.0).backdrop_blur(4.0)),
         Some(frame) => screen.pixels(frame.image.pixels()),
         // While nothing is open, the bot sleeps in front of it.
         None => screen
@@ -201,12 +212,24 @@ fn home_page(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             .children((!awake).then(|| label("z", theme::tiny(k), k.c.text_faint).absolute(46.0, 3.0))),
     };
     let title = format!("{}'s computer", bot.name);
-    let state = label(if awake { "Awake" } else { "Asleep" }, theme::tiny(k), if awake { k.c.success.fg } else { k.c.text_faint });
-    let computer = opens(k, "screen-preview".into(), title.clone(), |s| s.show_panel(Panel::Screen))
-        .help("Open its browser")
+    let words = match () {
+        _ if far && s.look.as_ref().is_some_and(|l| l.fault.is_some()) => "Not shown",
+        _ if awake => "Awake",
+        _ => "Asleep",
+    };
+    let state = label(words, theme::tiny(k), if awake { k.c.success.fg } else { k.c.text_faint }).key("screen-state");
+    let computer = match far {
+        // While the gateway doesn't show its screen, the card opens the bots' browser, as on the gateway.
+        true if gateway.is_some() || s.look.as_ref().is_none_or(|l| l.fault.is_none()) => {
+            opens(k, "screen-preview".into(), title.clone(), |s: &mut State, tx: &mut rune::Tx| s.show_look(true, tx)).help("Show its screen")
+        }
+        _ => opens(k, "screen-preview".into(), title.clone(), |s: &mut State| s.show_panel(Panel::Screen)).help("Open its browser"),
+    };
+    let computer = computer
         .min_h(61.0)
         .child(col().grow(1.0).min_w(0.0).child(label(title, k.ty.small, k.c.text_base).truncate()).child(state))
         .child(screen);
+    let why_not = s.look.as_ref().filter(|l| far && l.frame.is_none()).and_then(|l| l.fault.clone());
     let idea = suggested(s, k, bot);
     // While making one is suggested, there is nothing more to say about routines.
     let routines = idea.is_none().then(|| [heading(k, "Routines").child(new), routines.key("routines")]);
@@ -219,6 +242,8 @@ fn home_page(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .children(routines.into_iter().flatten())
         .child(heading(k, "Computer"))
         .child(card(k).key("computer").child(computer))
+        // Why the gateway's screen isn't on the card, such as a setting to turn on there.
+        .children(why_not.map(|why| col().w_full().px(14.0).pt(2.0).child(label(why, k.ty.small, k.c.text_muted).wrap().w_full().min_w(0.0)).key("screen-why")))
         .children(voice(s, k, layer).into_iter().flatten())
 }
 
@@ -245,7 +270,7 @@ fn suggested(s: &State, k: &Kit, bot: &Bot) -> Option<El> {
         s.save_prefs()
     };
     let hide = row().key("hide-suggested").px(6.0).radius(8.0).hover_fill(k.c.hover).role("button").label("Hide").focusable(true).on_press(hide);
-    let idea = opens(k, "suggest-routine".into(), "Create a routine".into(), |s| s.sheet = Sheet::Routine(RoutineForm::new(None)))
+    let idea = opens(k, "suggest-routine".into(), "Create a routine".into(), |s: &mut State| s.sheet = Sheet::Routine(RoutineForm::new(None)))
         .help("Work it does on a schedule")
         .min_h(36.0)
         .px(15.0)
@@ -751,4 +776,135 @@ fn browser(s: &State, k: &Kit) -> El {
                 None => false,
             }),
     )
+}
+
+/// The gateway's screen, filling the window, as a bot's computer: the user watches until they take
+/// control, and then clicks, scrolls and keys go to the gateway until they stop or press Option twice. The button
+/// at the top, Back to chat, or Option twice while watching, puts it back on the card.
+pub fn look(_: &State, k: &Kit, look: &crate::look::Look, window: (f32, f32)) -> El {
+    let white = |a: f32| Color::WHITE.alpha(a);
+    let pill = |key: &'static str, words: &str, fill: Color, ink: Color, press: fn(&mut State, &mut rune::Tx)| {
+        row().key(key).h(32.0).px(14.0).center().radius(16.0).fill(fill).role("button").label(words).focusable(true).on_press(press).child(label(words, k.ty.ui, ink))
+    };
+    let shrink = row()
+        .key("look-close")
+        .size(32.0, 32.0)
+        .center()
+        .radius(8.0)
+        .hover_fill(white(0.08))
+        .role("button")
+        .label("Back to chat")
+        .help("Back to chat")
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.show_look(false, tx))
+        .child(rune::icon(&super::SHRINK, 16.0).color(white(0.75)));
+    let top = row().w_full().h(44.0).px(10.0).center_y().window_drag().child(el().grow(1.0)).child(shrink);
+    let (room_w, room_h) = (window.0 - 48.0, window.1 - 44.0 - 84.0);
+    let keycap = |cap: &str| row().h(20.0).px(5.0).center().radius(5.0).fill(white(0.1)).child(label(cap, TextStyle::new(11.5, 500.0), white(0.55)));
+    let exit = row().gap(4.0).center_y().child(keycap("⌥")).child(keycap("⌥")).child(label("exit", k.ty.small, white(0.4)));
+    let divider = el().w(0.5).h(18.0).fill(white(0.18));
+    let bar = |lead: El, end: El| row().key("look-bar").h(46.0).pl(16.0).pr(7.0).gap(12.0).center_y().radius(23.0).fill(white(0.06)).border(0.5, white(0.12)).child(lead).child(divider.clone()).child(exit.clone()).child(end);
+    let (screen, under) = match look.picture() {
+        Some((wide, tall)) => {
+            let scale = (room_w / wide).min(room_h / tall);
+            let (width, height) = (wide * scale, tall * scale);
+            let control = look.control;
+            let screen = el().key("look-screen").size(width, height).radius(6.0).clip_x().clip_y();
+            // The video, drawn from the decoder's own frames, or the last picture.
+            let screen = match (&look.video, &look.frame) {
+                (Some(_), _) => screen.native_surface(&look.surface, rune::SurfaceFit::Fit),
+                (None, Some(frame)) => screen.pixels(frame.image.pixels()),
+                (None, None) => screen,
+            };
+            let screen = screen
+                .role("application")
+                .label("The gateway's screen")
+                .cursor(Cursor::Default)
+                .focusable(control)
+                .on_drag(move |s: &mut State, d, tx| {
+                    let action = match d.phase {
+                        Phase::Down => "down",
+                        Phase::Move => "move",
+                        Phase::Up => "up",
+                    };
+                    let (x, y) = ((d.x / d.w).clamp(0.0, 1.0), (d.y / d.h).clamp(0.0, 1.0));
+                    // The helper counts quick presses at one place as a double or triple click.
+                    if let Some(look) = &s.look {
+                        look.send(json!({"type": "pointer", "action": action, "x": x, "y": y}))
+                    }
+                    tx.live_only()
+                })
+                .on_secondary_press_local(move |s: &mut State, p, _| {
+                    let (x, y) = ((p.x / width).clamp(0.0, 1.0), (p.y / height).clamp(0.0, 1.0));
+                    if let Some(look) = &s.look {
+                        look.send(json!({"type": "pointer", "action": "right", "button": "right", "x": x, "y": y}))
+                    }
+                })
+                .on_wheel(move |s: &mut State, w, tx| {
+                    let (x, y) = ((w.x / width).clamp(0.0, 1.0), (w.y / height).clamp(0.0, 1.0));
+                    if let Some(look) = &s.look {
+                        look.send(json!({"type": "scroll", "x": x, "y": y, "dx": w.dx.round(), "dy": w.dy.round()}))
+                    }
+                    tx.live_only();
+                    control
+                });
+            let under = match control {
+                true => bar(
+                    row().gap(8.0).center_y().child(rune::icon(&super::POINTER, 16.0).color(white(0.85))).child(label("You're in control", k.ty.ui, white(0.9))),
+                    pill("look-stop", "Stop", white(0.1), white(0.9), |s, tx| s.take_control(false, tx)),
+                ),
+                false => bar(
+                    row().gap(8.0).center_y().child(rune::icon(&super::EYE, 16.0).color(white(0.6))).child(label("Watching", k.ty.ui, white(0.65))),
+                    pill("look-take", "Take control", Color::WHITE, Color::BLACK, |s, tx| s.take_control(true, tx)),
+                ),
+            };
+            look.seen();
+            // What went wrong shows over the bar, as the picture may be the last one.
+            let under = col()
+                .gap(8.0)
+                .items_center()
+                .children(look.recent_notice().or(look.fault.as_deref()).map(|f| label(f, k.ty.small, rune::hex("#ff8a80").unwrap_or(Color::WHITE)).wrap().max_w(560.0).min_w(0.0).align(rune::Align::Center).key("look-fault")))
+                .child(under);
+            (screen, Some(under))
+        }
+        None => {
+            let words = look.fault.as_deref().unwrap_or("Connecting…");
+            let waiting = col()
+                .key("look-waiting")
+                .w(room_w.min(420.0))
+                .gap(14.0)
+                .items_center()
+                .child(label(words, k.ty.ui, white(0.55)).wrap().w_full().min_w(0.0).align(rune::Align::Center).key("look-words"))
+                .child(pill("look-back", "Back to chat", white(0.08), white(0.9), |s, tx| s.show_look(false, tx)));
+            (waiting, None)
+        }
+    };
+    col()
+        .key("look")
+        .w_full()
+        .h_full()
+        .fill(rune::hex("#111111").unwrap_or(Color::BLACK))
+        .focusable(true)
+        .on_key(|s: &mut State, event, tx| {
+            let control = s.look.as_ref().is_some_and(|l| l.control);
+            if !control {
+                // Only watching: Escape goes back to the chat, and nothing reaches the gateway.
+                if event.key == rune::Key::Escape {
+                    s.show_look(false, tx);
+                    return true;
+                }
+                return false;
+            }
+            match crate::look::key(event) {
+                Some(said) => {
+                    if let Some(look) = &s.look {
+                        look.send(said)
+                    }
+                    true
+                }
+                None => false,
+            }
+        })
+        .child(top)
+        .child(col().w_full().grow(1.0).min_h(0.0).center().child(screen))
+        .child(row().w_full().min_h(84.0).pb(12.0).center().children(under))
 }

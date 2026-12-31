@@ -1421,7 +1421,7 @@ const SCREEN: &str = "x-apple.systempreferences:com.apple.preference.security?Pr
 impl crate::state::State {
     /// Whether the helper should run: on the gateway, for the bots or for a phone.
     fn wants_helper(&self) -> bool {
-        self.is_gateway() && (self.prefs.computer_use || self.prefs.phone_screen)
+        self.is_gateway() && (self.prefs.computer_use || self.prefs.phone_screen || self.prefs.mac_screen)
     }
 
     /// On the gateway, starts the helper if the user turned this on, and tells the engine about the tools.
@@ -1507,6 +1507,20 @@ impl crate::state::State {
         self.prefs.phone_screen = !self.prefs.phone_screen;
         self.save_prefs();
         self.start_computer()
+    }
+
+    pub fn flip_mac_screen(&mut self) {
+        self.prefs.mac_screen = !self.prefs.mac_screen;
+        self.save_prefs();
+        self.start_computer()
+    }
+
+    /// The helper's socket, for another Mac of the user's that may use the screen.
+    pub fn mac_screen_socket(&self) -> Result<PathBuf> {
+        if !self.prefs.mac_screen {
+            bail!("The gateway doesn't show its screen to your other Macs yet. On the gateway, turn it on in Mochis, in Settings, Computer Use.")
+        }
+        Ok(self.computer.helper.clone().context("Mochis is still starting the screen. Try again in a moment.")?.socket().to_path_buf())
     }
 
     /// The helper, for a phone that may use the screen.

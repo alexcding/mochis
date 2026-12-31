@@ -1280,6 +1280,19 @@ final class Daemon {
             }
             return reply
 
+        case "video_start":
+            // The display as HEVC video for another Mac of the user's (Mochis, VideoStream.swift).
+            let socket = try requireStr(req, "socket")
+            let maxW = req.args.int("max_width") ?? 1600
+            let fps = req.args.int("fps") ?? 60
+            let showsCursor = req.args.bool("shows_cursor") ?? true
+            let video = try runAsync { try await VideoStream.start(path: socket, maxWidth: maxW, fps: fps, showsCursor: showsCursor) }
+            return ["ok": true, "width": video.width, "height": video.height]
+
+        case "video_stop":
+            VideoStream.stop()
+            return ["ok": true]
+
         case "remote_input":
             // Human remote control from the phone (`/ws/screen`). Posts
             // through the global HID tap and moves the real cursor on

@@ -53,6 +53,9 @@ pub struct Prefs {
     pub computer_use: bool,
     /// Whether a phone may see this Mac's screen and use it.
     pub phone_screen: bool,
+    /// Whether the user's other Macs may see this Mac's screen and use it, when this is their gateway.
+    #[serde(default)]
+    pub mac_screen: bool,
     /// The Mochis id of every bot, by its id in the engine. It stays the same wherever the bot is copied,
     /// which gives it a new id there.
     pub origins: Vec<(String, String)>,

@@ -23,6 +23,7 @@ use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketA
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -246,6 +247,81 @@ fn sealed(stream: TcpStream, key: &[u8; 32], hello: &[u8], gateway: bool) -> Res
     let (to, from) = (Way::new("mochis to gateway", key, hello), Way::new("mochis from gateway", key, hello));
     let (read, write) = if gateway { (to, from) } else { (from, to) };
     Ok((In(read, stream.try_clone()?), Out(Mutex::new((write, stream)))))
+}
+
+/// One message of a screen session: what it says, and the picture it carries, if any.
+fn tell(to: &Out, header: &Value, carried: &[u8]) -> Result<()> {
+    let header = header.to_string();
+    to.all(&[&(header.len() as u32).to_be_bytes(), header.as_bytes(), carried].concat())?;
+    to.piece(END, &[])
+}
+
+fn hear(from: &mut In, largest: usize) -> Result<(Value, Vec<u8>)> {
+    let mut all = vec![];
+    while let Some(part) = from.piece()? {
+        all.extend(part);
+        ensure!(all.len() <= largest, "Too long");
+    }
+    // A plain answer, such as an older gateway's that doesn't know the request, or one saying this Mac was
+    // removed. A message's length never starts with "{".
+    if all.first() == Some(&b'{') {
+        heard(serde_json::from_slice(&all)?)?;
+        bail!("The gateway didn't show its screen.")
+    }
+    let length = u32::from_be_bytes(all.get(..4).context("Too short")?.try_into()?) as usize;
+    let header = serde_json::from_slice(all.get(4..4 + length).context("Too short")?)?;
+    Ok((header, all.split_off(4 + length)))
+}
+
+/// What came in, from a thread of its own, so that waiting for it takes only a moment.
+fn hearing(mut from: In, largest: usize) -> Receiver<Result<(Value, Vec<u8>)>> {
+    let (give, take) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        loop {
+            let next = hear(&mut from, largest);
+            let failed = next.is_err();
+            if give.send(next).is_err() || failed {
+                break;
+            }
+        }
+    });
+    take
+}
+
+/// The gateway's end of another Mac's look at its screen.
+struct Looking(Receiver<Result<(Value, Vec<u8>)>>, Out);
+
+impl crate::screen::Link for Looking {
+    fn hear(&mut self) -> Result<Option<Value>> {
+        match self.0.recv_timeout(Duration::from_millis(15)) {
+            Ok(said) => Ok(Some(said?.0)),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => bail!("Gone"),
+        }
+    }
+
+    fn tell(&mut self, header: Value, carried: &[u8]) -> Result<()> {
+        tell(&self.1, &header, carried)
+    }
+}
+
+/// The gateway's screen, live, on this Mac: what it sends, and a way to send it touches and keys.
+pub struct Screen {
+    pub heard: Receiver<Result<(Value, Vec<u8>)>>,
+    to: Out,
+}
+
+impl Screen {
+    pub fn say(&self, words: Value) -> Result<()> {
+        tell(&self.to, &words, &[])
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        tell(&self.to, &json!({"type": "leave"}), &[]).ok();
+        self.to.close();
+    }
 }
 
 /// Carries bytes both ways between a plain connection on this Mac and a sealed one, until one ends.
@@ -710,6 +786,22 @@ impl Server {
         let text = |name: &str| asked[name].as_str().unwrap_or_default().to_owned();
         match asked["do"].as_str() {
             Some("engine") => return carry(TcpStream::connect(self.engine()?.place()?)?, from, to),
+            // The screen, while the user lets their other Macs see it.
+            Some("screen") => {
+                let app = lock(&self.window).clone().context("It has no window")?;
+                let allowed = move || -> Result<PathBuf> {
+                    let (send, get) = std::sync::mpsc::channel();
+                    app.update(move |s: &mut State, tx: &mut Tx| {
+                        send.send(s.mac_screen_socket()).ok();
+                        tx.instant()
+                    });
+                    get.recv_timeout(Duration::from_secs(10)).context("Its window is busy")?
+                };
+                let mut link = Looking(hearing(from, 256 << 10), to);
+                crate::screen::session(&mut link, &asked["hello"], allowed);
+                link.1.close();
+                return Ok(());
+            }
             Some("hello") => to.say(&said(self.engine().map(|api| json!({"name": self.name, "secret": api.secret()}))))?,
             Some("files") => to.say(&said(self.engine().and_then(|api| Ok(serde_json::to_value(files(&folder(&api, &text("bot"))?))?))))?,
             Some("file") => match self.engine().and_then(|api| find(&api, &text("bot"), &text("path"))) {
@@ -874,6 +966,13 @@ impl Gateway {
         let (mut from, _to) = self.ask(asked)?;
         let words = from.words().map_err(hung_up)?;
         Ok(serde_json::from_value(heard(words)?)?)
+    }
+
+    /// Its screen, live, at about this width.
+    pub fn screen(&self, width: u32) -> Result<Screen> {
+        // HEVC video, which a gateway as new as this one sends. One older than 0.1.3 can't show its screen at all.
+        let (from, to) = self.ask(json!({"do": "screen", "hello": {"type": "hello", "width": width, "video": "hevc"}}))?;
+        Ok(Screen { heard: hearing(from, LARGEST), to })
     }
 
     /// The bot's files there, newest first.
@@ -1248,6 +1347,7 @@ impl State {
         self.clear_files();
         let phase = std::mem::replace(&mut self.phase, crate::engine::Phase::Starting);
         (self.link, self.macs.away, self.open) = (None, None, None);
+        self.look = None;
         self.macs.outbox = Default::default();
         self.bots.clear();
         self.channels.clear();

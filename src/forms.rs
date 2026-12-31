@@ -422,6 +422,7 @@ impl State {
         self.context = None;
         self.composer.focused = false;
         self.inspector.set_open(false);
+        self.watch();
     }
 
     /// The bots that can still join the new group and match what is typed.

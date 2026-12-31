@@ -239,6 +239,14 @@ pub struct State {
     pub browser: Display,
     pub address: TextEdit,
     pub view: Option<browser::View>,
+    /// The gateway's screen, on a Mac that uses one.
+    pub look: Option<crate::look::Look>,
+    /// Whether the window has focus.
+    pub focused: bool,
+    /// Whether the window is on screen: not closed, minimised or covered.
+    pub visible: bool,
+    /// The gateway's screen filled the window as it went off screen.
+    pub refill: bool,
 
     pub prefs: Prefs,
     /// The user's phones, and the page for them.
@@ -380,6 +388,10 @@ impl State {
             browser: Display::default(),
             address: TextEdit::new(""),
             view: None,
+            look: None,
+            focused: true,
+            visible: true,
+            refill: false,
             prefs: Prefs::default(),
             phones: Default::default(),
             computer: Default::default(),
@@ -1896,6 +1908,7 @@ impl State {
 
     /// Watches the tab on show while the panel is open, and stops when it isn't.
     pub fn watch(&mut self) {
+        self.keep_look();
         let shown = self.inspector.is_open() && matches!(self.panel, Panel::Home | Panel::Screen) && self.open_bot().is_some();
         let Some(tab) = self.tab().filter(|_| shown).map(|t| t.id.clone()) else {
             self.view = None;

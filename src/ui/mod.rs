@@ -41,6 +41,9 @@ icons! {
     SCREEN = "bots-screen" r#"<rect x="2.5" y="3" width="11" height="7.5" rx="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6 13H10M8 10.5V13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#;
     CODE = "bots-code" r#"<path d="M5.6 4.6L2.4 8L5.6 11.4M10.4 4.6L13.6 8L10.4 11.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     STORE = "bots-store" r#"<rect x="2.5" y="2.5" width="4.3" height="4.3" rx="1.1" stroke="currentColor" stroke-width="0.9" fill="none"/><rect x="9.2" y="2.5" width="4.3" height="4.3" rx="1.1" stroke="currentColor" stroke-width="0.9" fill="none"/><rect x="2.5" y="9.2" width="4.3" height="4.3" rx="1.1" stroke="currentColor" stroke-width="0.9" fill="none"/><path d="M11.35 9.2V13.5M9.2 11.35H13.5" stroke="currentColor" stroke-width="0.9" stroke-linecap="round" fill="none"/>"#;
+    EYE = "bots-eye" r#"<path d="M1.8 8C3.2 5.3 5.4 3.9 8 3.9S12.8 5.3 14.2 8C12.8 10.7 10.6 12.1 8 12.1S3.2 10.7 1.8 8Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.1" fill="none"/>"#;
+    POINTER = "bots-pointer" r#"<path d="M3.5 2.8L12.4 6.6L8.6 8.1L7.1 11.9Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/><path d="M8.6 8.1L12.2 11.7" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/><path d="M3 13.2H6" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>"#;
+    SHRINK = "bots-shrink" r#"<path d="M9.5 6.5L13.5 2.5M9.5 6.5V3.4M9.5 6.5H12.6M6.5 9.5L2.5 13.5M6.5 9.5V12.6M6.5 9.5H3.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     UPDATE = "bots-update" r#"<circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="0.9" fill="none"/><path d="M8 10.9V5.3M5.7 7.5L8 5.2L10.3 7.5" stroke="currentColor" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     GEAR = "bots-gear" r#"<circle cx="8" cy="8" r="1.9" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6.9 2.6Q8 1.9 9.1 2.6L12.1 4.3Q13.2 4.9 13.2 6.2V9.8Q13.2 11.1 12.1 11.7L9.1 13.4Q8 14.1 6.9 13.4L3.9 11.7Q2.8 11.1 2.8 9.8V6.2Q2.8 4.9 3.9 4.3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#;
     REPLY = "bots-reply" r#"<path d="M6.5 4L3 7.5L6.5 11M3 7.5H9.5A3.5 3.5 0 0 1 13 11V12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
@@ -203,6 +206,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     market::view(s, &k, cx.window_size(), &mut layer);
     sidebar::jump(s, &k, cx.window_size(), &mut layer);
     s.faces.open(s.open_bot().map(|b| b.id.as_str()));
+    // The gateway's screen fills the window.
+    if let Some(look) = s.look.as_ref().filter(|_| s.look_shown()) {
+        return rune_kit::root(panel::look(s, &k, look, cx.window_size()), vec![]).on_window_focus(focus);
+    }
     rune_kit::root(split.background(Some(theme::side(&k))).build(&k), layer)
         .on_pointer_move_local(|s: &mut State, at, tx| {
             s.faces.point(Some([at.x, at.y]), at.x < s.side().width());
@@ -217,14 +224,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             tx.live_only()
         })
-        .on_window_focus(|s: &mut State, on, tx| {
-            if on {
-                s.back()
-            } else {
-                s.faces.point(None, false)
-            }
-            tx.live_only()
-        })
+        .on_window_focus(focus)
+}
+
+/// The window gains or loses focus, whatever fills it.
+fn focus(s: &mut State, on: bool, tx: &mut rune::Tx) {
+    s.focused = on;
+    if on {
+        s.back()
+    } else {
+        s.faces.point(None, false)
+    }
+    tx.live_only()
 }
 
 pub fn label(value: impl Into<String>, font: TextStyle, color: Color) -> El {

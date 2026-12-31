@@ -244,8 +244,14 @@ fn computer(s: &State, k: &Kit) -> El {
     let on = switch(k, "computer-on", "Let bots use the apps on this Mac", s.prefs.computer_use, State::flip_computer);
     let about = "They read a window and see a picture of it, then click, type and scroll. They work in the background: your pointer and the app in front stay yours.";
     let mut all = page().child(group(k, "", [setting(k, "Let bots use the apps on this Mac", about, on)]).key("computer-main"));
+    if s.is_gateway() {
+        let title = "Show and use this screen on your other Macs";
+        let on = switch(k, "mac-screen", title, s.prefs.mac_screen, State::flip_mac_screen);
+        let about = "A Mac that uses this one sees its screen on the bot's computer, and its clicks, scrolls and typing work here.";
+        all = all.child(group(k, "", [setting(k, title, about, on)]).key("mac-screen-group"))
+    }
     // The phone's screen needs the same two, from the same place.
-    if s.prefs.computer_use || s.prefs.phone_screen {
+    if s.prefs.computer_use || s.prefs.phone_screen || s.prefs.mac_screen {
         let line = |title: &str, about: &str, allowed: Option<bool>, screen: bool, key: &'static str| {
             let control = match allowed {
                 Some(true) => row().gap(6.0).center_y().child(rune::icon(&super::CHECK, 14.0).color(k.c.text_muted)).child(label("Allowed", k.ty.small, k.c.text_muted)),
@@ -261,7 +267,12 @@ fn computer(s: &State, k: &Kit) -> El {
                 "macOS asks you about Mochis",
                 [
                     line("Accessibility", "To read the windows of apps, and to click and type in them", allowed.map(|a| a.accessibility), false, "allow-access"),
-                    line("Screen Recording", if s.prefs.computer_use { "To see a picture of the window it works in" } else { "To show this Mac's screen on your phone" }, allowed.map(|a| a.screen), true, "allow-screen"),
+                    line("Screen Recording", match () {
+                        _ if s.prefs.computer_use => "To see a picture of the window it works in",
+                        _ if s.prefs.phone_screen && s.prefs.mac_screen => "To show this Mac's screen on your phone and your other Macs",
+                        _ if s.prefs.mac_screen => "To show this Mac's screen on your other Macs",
+                        _ => "To show this Mac's screen on your phone",
+                    }, allowed.map(|a| a.screen), true, "allow-screen"),
                 ],
             )
             .key("computer-allowed"),

@@ -13,6 +13,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::net::TcpStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -126,6 +127,125 @@ struct Shared {
     pasted: Mutex<String>,
     /// A button the phone pressed and hasn't let go, where it last was: let go when the session ends.
     held: Mutex<Option<Value>>,
+    /// HEVC video in place of pictures, for another Mac that can show it.
+    video: Option<Video>,
+}
+
+/// The helper's video of the display (VideoStream.swift): where acknowledgements go, and whether it is to start
+/// again at another size.
+#[derive(Default)]
+struct Video {
+    to: Mutex<Option<UnixStream>>,
+    again: AtomicBool,
+}
+
+impl Video {
+    fn say(&self, words: Value) {
+        if let Some(to) = lock(&self.to).as_mut() {
+            writeln!(to, "{words}").ok();
+        }
+    }
+}
+
+fn lock<T>(held: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Sends the helper's video while the session lasts, and pictures instead if the video can't go on.
+fn videos(shared: Arc<Shared>, down: mpsc::Sender<Down>) {
+    let Some(video) = &shared.video else { return };
+    static STREAMS: AtomicU64 = AtomicU64::new(0);
+    let place = std::env::temp_dir().join(format!("mochis-video-{}-{}.sock", std::process::id(), STREAMS.fetch_add(1, Ordering::SeqCst)));
+    let mut client = None;
+    // When the video ended without being asked to, lately: another start may have taken the helper's one stream.
+    let mut ends: Vec<Instant> = vec![];
+    let why = loop {
+        video.again.store(false, Ordering::SeqCst);
+        std::fs::remove_file(&place).ok();
+        let started = (|| -> Result<UnixStream> {
+            let listener = UnixListener::bind(&place)?;
+            let width = shared.width.load(Ordering::SeqCst).clamp(320, 2400);
+            call(&mut client, &shared.socket, "video_start", json!({"socket": place, "max_width": width, "fps": 60, "shows_cursor": true}))?;
+            listener.set_nonblocking(true)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break Ok(stream),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                    Err(e) => break Err(e.into()),
+                }
+            }
+        })();
+        std::fs::remove_file(&place).ok();
+        let stream = match started {
+            Ok(stream) => stream,
+            Err(e) => break format!("{e:#}"),
+        };
+        stream.set_nonblocking(false).ok();
+        *lock(&video.to) = stream.try_clone().ok();
+        // A new size asked for while it started: start again at once.
+        if video.again.load(Ordering::SeqCst) {
+            stream.shutdown(std::net::Shutdown::Both).ok();
+        }
+        let mut from = std::io::BufReader::new(stream);
+        let ended = loop {
+            if shared.stop.load(Ordering::SeqCst) {
+                break None;
+            }
+            match read_video(&mut from) {
+                Ok((header, body)) => {
+                    if down.send(Down::Frame(header, body)).is_err() {
+                        break None;
+                    }
+                }
+                Err(e) => break Some(format!("{e:#}")),
+            }
+        };
+        if let Some(to) = lock(&video.to).take() {
+            to.shutdown(std::net::Shutdown::Both).ok();
+        }
+        match ended {
+            None => return,
+            // A new size: the stream starts again with a keyframe.
+            Some(_) if video.again.load(Ordering::SeqCst) => continue,
+            // Taken by a start that came late, from a session that had ended: it is taken back, twice at most.
+            Some(why) => {
+                ends.retain(|at| at.elapsed() < Duration::from_secs(10));
+                if ends.len() >= 2 {
+                    break why;
+                }
+                ends.push(Instant::now());
+                std::thread::sleep(Duration::from_millis(200));
+                if shared.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
+        }
+    };
+    if shared.stop.load(Ordering::SeqCst) {
+        return;
+    }
+    // Another Mac's look may have taken the helper's one stream, or this Mac can't encode: pictures go on.
+    eprintln!("The screen's video ended, so pictures follow. {why}");
+    down.send(Down::Message(json!({"type": "video", "on": false}))).ok();
+    shared.acked.store(true, Ordering::SeqCst);
+    pictures(shared, down)
+}
+
+/// One frame of the helper's video: a length, a JSON header, and the NAL units.
+fn read_video(from: &mut impl std::io::Read) -> Result<(Value, Vec<u8>)> {
+    let mut four = [0; 4];
+    from.read_exact(&mut four)?;
+    let total = u32::from_be_bytes(four) as usize;
+    if !(4..=32 << 20).contains(&total) {
+        bail!("Not a frame")
+    }
+    let mut all = vec![0; total];
+    from.read_exact(&mut all)?;
+    let length = u32::from_be_bytes(all[..4].try_into()?) as usize;
+    let mut header: Value = serde_json::from_slice(all.get(4..4 + length).context("Not a frame")?)?;
+    header["type"] = json!("video");
+    Ok((header, all.split_off(4 + length)))
 }
 
 /// However the session ends, even on a write that failed halfway, the threads stop and the Mac's pointer comes back.
@@ -134,6 +254,12 @@ struct Ending(Arc<Shared>);
 impl Drop for Ending {
     fn drop(&mut self) {
         self.0.stop.store(true, Ordering::SeqCst);
+        // Closing the helper's socket ends its stream: Mochis is the only one listening.
+        if let Some(video) = &self.0.video
+            && let Some(to) = lock(&video.to).take()
+        {
+            to.shutdown(std::net::Shutdown::Both).ok();
+        }
         let held = self.0.held.lock().unwrap_or_else(|e| e.into_inner()).take();
         if !self.0.mouse.load(Ordering::SeqCst) && held.is_none() {
             return;
@@ -313,14 +439,51 @@ pub fn run(mut stream: TcpStream, ws_key: &str, key: &[u8], allowed: impl Fn() -
     if hello["type"] != "hello" {
         bail!("Not a hello")
     }
-    // Only now, to this phone, why it can't have the screen, rather than a connection that just closes.
+    ws.get_ref().set_read_timeout(Some(Duration::from_millis(15)))?;
+    let mut link = Phone { ws, wire };
+    session(&mut link, &hello, allowed);
+    link.ws.close(None).ok();
+    link.ws.flush().ok();
+    Ok(())
+}
+
+/// One end of a session: a phone's WebSocket, or another Mac of the user's over their sealed connection.
+pub trait Link {
+    /// The next message, or None when none came within a moment. An error ends the session.
+    fn hear(&mut self) -> Result<Option<Value>>;
+    fn tell(&mut self, header: Value, carried: &[u8]) -> Result<()>;
+}
+
+struct Phone {
+    ws: WebSocket<TcpStream>,
+    wire: Wire,
+}
+
+impl Link for Phone {
+    fn hear(&mut self) -> Result<Option<Value>> {
+        match self.ws.read() {
+            Ok(Message::Binary(bytes)) => Ok(Some(self.wire.open(&bytes).context("A message wasn't from this phone.")?.0)),
+            Ok(Message::Close(_)) => bail!("Closed"),
+            Ok(_) => Ok(None),
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn tell(&mut self, header: Value, carried: &[u8]) -> Result<()> {
+        Ok(self.ws.send(Message::binary(self.wire.seal(header, carried)))?)
+    }
+}
+
+/// Runs a session that said hello until either side leaves. `allowed` gives the helper's socket while the user
+/// lets this one have the screen.
+pub fn session(link: &mut impl Link, hello: &Value, allowed: impl Fn() -> Result<PathBuf> + Send + 'static) {
+    // Only now, to this one, why it can't have the screen, rather than a connection that just closes.
     let socket = match allowed() {
         Ok(socket) => socket,
         Err(e) => {
-            ws.send(Message::binary(wire.seal(json!({"type": "error", "message": format!("{e:#}"), "final": true}), &[]))).ok();
-            ws.close(None).ok();
-            ws.flush().ok();
-            return Ok(());
+            link.tell(json!({"type": "error", "message": format!("{e:#}"), "final": true}), &[]).ok();
+            return;
         }
     };
     let shared = Arc::new(Shared {
@@ -333,63 +496,65 @@ pub fn run(mut stream: TcpStream, ws_key: &str, key: &[u8], allowed: impl Fn() -
         mouse: AtomicBool::new(false),
         pasted: Mutex::default(),
         held: Mutex::default(),
+        video: (hello["video"] == "hevc").then(Video::default),
     });
     let _ending = Ending(shared.clone());
     let (give, take) = mpsc::channel();
     let (s, g) = (shared.clone(), give.clone());
-    std::thread::spawn(move || pictures(s, g));
+    match shared.video {
+        Some(_) => std::thread::spawn(move || videos(s, g)),
+        None => std::thread::spawn(move || pictures(s, g)),
+    };
     let (s, g) = (shared.clone(), give.clone());
     std::thread::spawn(move || watch(s, g, move || allowed().map(|_| ())));
-    ws.send(Message::binary(wire.seal(json!({"type": "status", "target": "display"}), &[])))?;
-    ws.get_ref().set_read_timeout(Some(Duration::from_millis(15)))?;
-    let (mut input, mut heard, mut pulse, mut seq) = (None, Instant::now(), Instant::now(), 0u64);
-    let ended = loop {
-        match ws.read() {
-            Ok(Message::Binary(bytes)) => {
-                let Some((said, _)) = wire.open(&bytes) else { break "A message wasn't from this phone.".to_owned() };
-                heard = Instant::now();
-                if said["type"] == "leave" {
-                    break String::new();
-                }
-                match act(&shared, &mut input, &said, &give) {
-                    Ok(Some(answer)) => ws.send(Message::binary(wire.seal(answer, &[])))?,
-                    Ok(None) => {}
-                    Err(e) => ws.send(Message::binary(wire.seal(json!({"type": "error", "message": format!("{e:#}")}), &[])))?,
-                }
-            }
-            Ok(Message::Close(_)) => break String::new(),
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-            Err(_) => break String::new(),
-        }
-        let mut end = None;
-        while let Ok(next) = take.try_recv() {
-            match next {
-                Down::Frame(header, bytes) => {
-                    seq = header["seq"].as_u64().unwrap_or(seq);
-                    ws.send(Message::binary(wire.seal(header, &bytes)))?
-                }
-                Down::Message(message) => ws.send(Message::binary(wire.seal(message, &[])))?,
-                Down::End(why) => end = Some(why),
-            }
-        }
-        if let Some(why) = end {
-            break why;
-        }
-        if pulse.elapsed() >= PULSE_EVERY {
-            pulse = Instant::now();
-            ws.send(Message::binary(wire.seal(json!({"type": "pulse", "seq": seq}), &[])))?
-        }
-        if heard.elapsed() > PHONE_SILENT {
-            break String::new();
-        }
-    };
-    if !ended.is_empty() {
-        ws.send(Message::binary(wire.seal(json!({"type": "error", "message": ended, "final": true}), &[]))).ok();
+    if link.tell(json!({"type": "status", "target": "display"}), &[]).is_err() {
+        return;
     }
-    ws.close(None).ok();
-    ws.flush().ok();
-    Ok(())
+    let (mut input, mut heard, mut pulse, mut seq) = (None, Instant::now(), Instant::now(), 0u64);
+    let ended = (|| -> Result<String> {
+        loop {
+            match link.hear() {
+                Ok(Some(said)) => {
+                    heard = Instant::now();
+                    if said["type"] == "leave" {
+                        return Ok(String::new());
+                    }
+                    match act(&shared, &mut input, &said, &give) {
+                        Ok(Some(answer)) => link.tell(answer, &[])?,
+                        Ok(None) => {}
+                        Err(e) => link.tell(json!({"type": "error", "message": format!("{e:#}")}), &[])?,
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => return Ok(if format!("{e}").contains("wasn't from") { format!("{e:#}") } else { String::new() }),
+            }
+            let mut end = None;
+            while let Ok(next) = take.try_recv() {
+                match next {
+                    Down::Frame(header, bytes) => {
+                        seq = header["seq"].as_u64().unwrap_or(seq);
+                        link.tell(header, &bytes)?
+                    }
+                    Down::Message(message) => link.tell(message, &[])?,
+                    Down::End(why) => end = Some(why),
+                }
+            }
+            if let Some(why) = end {
+                return Ok(why);
+            }
+            if pulse.elapsed() >= PULSE_EVERY {
+                pulse = Instant::now();
+                link.tell(json!({"type": "pulse", "seq": seq}), &[])?
+            }
+            if heard.elapsed() > PHONE_SILENT {
+                return Ok(String::new());
+            }
+        }
+    })()
+    .unwrap_or_default();
+    if !ended.is_empty() {
+        link.tell(json!({"type": "error", "message": ended, "final": true}), &[]).ok();
+    }
 }
 
 /// A fraction of the display or window, as the phone gives it.
@@ -409,10 +574,28 @@ fn act(shared: &Arc<Shared>, input: &mut Option<Client>, said: &Value, down: &mp
     };
     let mut remote = |args: Value| call(input, &shared.socket, "remote_input", on_target(args));
     match text("type") {
-        "frame_ack" => shared.acked.store(true, Ordering::SeqCst),
+        "frame_ack" => {
+            shared.acked.store(true, Ordering::SeqCst);
+            if let Some(video) = &shared.video {
+                video.say(json!({"ack": said["seq"]}))
+            }
+        }
+        // The other Mac lost track of the video, and starts again from a keyframe.
+        "video_key" => {
+            if let Some(video) = &shared.video {
+                video.say(json!({"key": true}))
+            }
+        }
         "viewport" => {
             if let Some(w) = said["width"].as_u64() {
-                shared.width.store(w, Ordering::SeqCst)
+                let was = shared.width.swap(w, Ordering::SeqCst);
+                // The video starts again at the new size, and its end tells the thread so.
+                if let Some(video) = shared.video.as_ref().filter(|_| was != w) {
+                    video.again.store(true, Ordering::SeqCst);
+                    if let Some(to) = lock(&video.to).as_ref() {
+                        to.shutdown(std::net::Shutdown::Both).ok();
+                    }
+                }
             }
             shared.saver.store(said["saver"] == true, Ordering::SeqCst);
             // A frame lost on the way would otherwise hold the next back for good.
