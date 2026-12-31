@@ -174,7 +174,8 @@ Mochis stands on other people's work. Thank you to all of them.
 | [OpenBot](https://github.com/openbot-hub/openbot) by Synthetify Labs | The engine that runs the bots. The app downloads it, and it isn't in this repository | [PolyForm Noncommercial 1.0.0](licenses/OpenBot.md) |
 | [Rune](https://github.com/anomalyco/rune) by Anomaly | Draws the window | MIT |
 | [Bloub](https://github.com/meowsora/bloub) by Jérémy Perret and MeowSora | The flat, plush, sticker and matrix avatars | [MIT](avatars/LICENSE) |
-| [Alma](https://github.com/yetone/alma) by yetone | The computer-use helper in `helper/`, its tools and app playbooks | [MIT](helper/LICENSE-Alma.txt) |
+| [Cascade](https://github.com/alexcding/cascade-mac), with parts of [Synara](https://github.com/Emanuele-web04/synara) | How our own engine, still in the making, runs Claude Code and Codex, in `crates/cascade-chat` | [MIT](crates/cascade-chat/LICENSE) |
+| [Alma](https://github.com/yetone/alma) by yetone | The computer-use helper in `helper/`, its tools and app playbooks; in our own engine, how the bots' browser is found, started and spoken to, and how routines keep time | [MIT](helper/LICENSE-Alma.txt) |
 | [Inter](https://github.com/rsms/inter) by Rasmus Andersson and the Inter Project Authors | The font | [SIL Open Font License](fonts/OFL.txt) |
 | [Loro](https://github.com/loro-dev/loro) by Zixuan Chen and others | Keeps chats in step with the phone | [MIT](phone/loro/LICENSE) |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) | Updates the app. `bundle.sh` downloads it and checks its hash | MIT |

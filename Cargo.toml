@@ -1,3 +1,7 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
 [package]
 name = "bots"
 description = "A native Mac app for a team of local AI agents, drawn with Rune and run by the OpenBot engine."

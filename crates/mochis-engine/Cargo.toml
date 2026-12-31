@@ -1,0 +1,36 @@
+[package]
+name = "mochis-engine"
+description = "Runs the bots of Mochis: who they are, what they remember, and their chats, over a loopback API."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+cascade-chat = { path = "../cascade-chat" }
+libc = "0.2"
+# The files that bots are packed into, for backups and moving.
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+rand = "0.9"
+# HTTPS for the apps the bots use, with the Mac's own TLS.
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "stream"] }
+sha2 = "0.10"
+url = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
+# The same version as cascade-chat's, so that one SQLite is linked.
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1.47", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
