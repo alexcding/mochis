@@ -131,7 +131,7 @@ fn picked(app: &rune::AppHandle<State>, pick: mac::Pick) {
     }
     app.update(move |s, tx| match pick {
         mac::Pick::PointAndChat => open_quick(s, tx),
-        // Whatever is picked shows, so the gateway's screen goes back on the card.
+        // Whatever is picked shows, so the gateway's screen closes.
         mac::Pick::Bot(id) => {
             s.close_look();
             s.show(state::Chat::Bot(id))
@@ -272,8 +272,8 @@ fn launch(s: &mut State) {
         s.sweep_files(&kept);
         s.macs.shared = shared::Report { folders: s.macs.places.folders(), ..Default::default() };
         (s.macs.kept, s.macs.away) = (Some(kept.clone()), None);
-        let places = paths.shared();
-        std::thread::spawn(move || stay(&app, &gateway, &kept, &places, &on));
+        let (places, poke) = (paths.shared(), s.macs.poke.clone());
+        std::thread::spawn(move || stay(&app, &gateway, &kept, &places, &poke, &on));
         return;
     }
     std::thread::spawn(move || {
@@ -313,7 +313,7 @@ fn launch(s: &mut State) {
 
 /// Shows the bots of another Mac for as long as this one uses them. It is asked again and again while
 /// it is away.
-fn stay(app: &rune::AppHandle<State>, gateway: &macs::Gateway, kept: &Arc<keep::Kept>, places: &shared::Places, on: &(impl Fn() -> bool + Clone + Send + 'static)) {
+fn stay(app: &rune::AppHandle<State>, gateway: &macs::Gateway, kept: &Arc<keep::Kept>, places: &shared::Places, poke: &AtomicBool, on: &(impl Fn() -> bool + Clone + Send + 'static)) {
     // A Mac that is asleep takes long to give up on. The chats don't wait for that.
     let (window, still) = (app.clone(), on.clone());
     std::thread::spawn(move || {
@@ -375,7 +375,13 @@ fn stay(app: &rune::AppHandle<State>, gateway: &macs::Gateway, kept: &Arc<keep::
                         tx.instant()
                     }
                 });
-                std::thread::sleep(std::time::Duration::from_secs(3))
+                // Three seconds, or less if the user asks to try now.
+                for _ in 0..30 {
+                    if poke.swap(false, Ordering::SeqCst) || !on() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100))
+                }
             }
         }
     }
@@ -1465,8 +1471,8 @@ mod tests {
         wait(&mut gateway, "the first Mac lists it", |s| s.macs.macs.len() == 1);
         assert_ne!(gateway.state.macs.code.as_deref().map(|c| c.split_once('@').unwrap().0.to_owned()), None, "the next Mac gets a new code");
 
-        // The bot's computer is the gateway: its screen shows on the card while the details are open, once the
-        // gateway lets it, and fills the window when the card is pressed.
+        // The bot's computer is the gateway. Open details stream nothing; pressing the card connects and fills
+        // the window, once the gateway lets it.
         let bot = other.state.bots[0].id.clone();
         other.update(move |s, _| {
             s.settings = None;
@@ -1484,9 +1490,15 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(30))
             }
         };
+        for _ in 0..10 {
+            other.frame(0.016);
+        }
+        assert!(other.state.look.is_none(), "nothing streams until the card is pressed");
+        other.click("screen-preview");
+        other.frame(0.016);
         both(&mut other, &mut gateway, "the gateway says it doesn't show its screen", &|s| s.look.as_ref().and_then(|l| l.fault.as_deref()).is_some_and(|f| f.contains("doesn't show its screen")));
         other.frame(0.016);
-        assert!(other.presented("screen-state").is_some() && other.presented("screen-why").is_some(), "the card says why");
+        assert!(other.presented("look-words").is_some(), "the window says why");
         gateway.update(|s, _| s.flip_mac_screen());
         // The card tries again by itself.
         both(&mut other, &mut gateway, "the screen, or why not, comes", &|s| s.look.as_ref().is_some_and(|l| l.picture().is_some() || l.fault.as_deref().is_some_and(|f| !f.contains("doesn't show its screen"))));
@@ -1500,9 +1512,6 @@ mod tests {
             gateway.frame(0.016);
         }
         eprintln!("The gateway's screen: {}", other.state.look.as_ref().map(|l| l.fault.clone().unwrap_or(if l.video.is_some() { format!("video {:?}", l.video) } else { "a picture".into() })).unwrap());
-        other.frame(0.016);
-        other.click("screen-preview");
-        other.frame(0.016);
         other.frame(0.016);
         assert!(other.state.look.as_ref().is_some_and(|l| l.full));
         if shown {
@@ -1542,15 +1551,21 @@ mod tests {
         }
         other.click("look-close");
         other.frame(0.016);
-        assert!(other.state.look.as_ref().is_some_and(|l| !l.full), "back on the card, still live");
-        // While only watching, a menu command first puts the screen back on the card, so what it does shows.
+        // It stays connected, small, for as long as the gateway's setting says, and no less than three minutes.
+        assert!(other.state.look.as_ref().is_some_and(|l| !l.full), "it stays connected for a while");
+        let lingers = other.state.look_until.unwrap() - std::time::Instant::now();
+        assert!(lingers > look::GRACE - std::time::Duration::from_secs(5), "{lingers:?}");
+        // While only watching, a menu command first closes the screen, so what it does shows.
         other.click("screen-preview");
         other.frame(0.016);
         other.update(|s, _| assert!(!s.screen_takes("cmd+,", false)));
-        assert!(other.state.look.as_ref().is_some_and(|l| !l.full && !l.control));
-        other.update(|s, _| s.inspector.set_open(false));
-        other.update(|s, _| s.watch());
-        assert!(other.state.look.is_none(), "it stops with the details");
+        assert!(other.state.look.as_ref().is_some_and(|l| !l.full));
+        // Then the connection closes.
+        other.update(|s, _| {
+            s.look_until = Some(std::time::Instant::now());
+            s.keep_look()
+        });
+        assert!(other.state.look.is_none(), "it closes after the grace period");
         gateway.update(|s, _| s.flip_mac_screen());
 
         // The sidebar is the same on both, whichever Mac arranges it. Folding stays with each.

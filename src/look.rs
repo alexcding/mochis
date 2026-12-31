@@ -1,5 +1,6 @@
-//! The gateway's screen on a Mac that uses it: small on the bot's computer card while the bot's details show,
-//! and filling the window once the card is pressed. There the user watches, and once they take control this Mac's
+//! The gateway's screen on a Mac that uses it. Nothing streams until the bot's computer card is pressed, which
+//! connects and fills the window; after it closes it stays connected, small on the card, for a few minutes (the
+//! gateway's setting, three at least), and then the connection closes. There the user watches, and once they take control this Mac's
 //! clicks, scrolls and keys go to the gateway, until they stop or press Option twice. It is the phone's screen
 //! session, over the Macs' sealed connection.
 use crate::browser::Frame;
@@ -9,6 +10,10 @@ use rune::{AppHandle, ImageCache, Key, KeyEvent};
 use serde_json::{Value, json};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
+
+/// How long the gateway's screen stays connected, small, after it closes, in case it opens again: at least this,
+/// or longer if the gateway's setting says so.
+pub const GRACE: Duration = Duration::from_secs(180);
 
 /// The width asked for on the card, and the most asked for in the window.
 const SMALL: u32 = 320;
@@ -35,6 +40,8 @@ pub struct Look {
     pub fault: Option<String>,
     /// What went wrong with a click or key, and when, shown for a while over the picture.
     pub notice: Option<(String, Instant)>,
+    /// How long the gateway lets it stay connected after it closes.
+    pub linger: Option<Duration>,
     /// Where a button pressed on the gateway is, until it is let go.
     held: std::cell::Cell<Option<(f64, f64)>>,
     /// Whether this Mac's clicks and keys go to the gateway, rather than only watching.
@@ -64,7 +71,7 @@ impl Look {
         }));
         let drawn = surface.clone();
         std::thread::spawn(move || run(&gateway, &handle, &take, if full { LARGEST } else { SMALL }, &drawn));
-        Self { frame: None, surface, video: None, full, fault: None, notice: None, held: Default::default(), control: false, twice: None, unseen: Default::default(), app, give }
+        Self { frame: None, surface, video: None, full, fault: None, notice: None, linger: None, held: Default::default(), control: false, twice: None, unseen: Default::default(), app, give }
     }
 
     /// Says that the picture was drawn, so the next may come.
@@ -244,6 +251,11 @@ fn session(gateway: &Gateway, app: &AppHandle<State>, take: &Receiver<Value>, wi
             }
         };
         match said["type"].as_str().unwrap_or_default() {
+            "status" => {
+                if let Some(secs) = said["linger"].as_u64() {
+                    say(app, move |l| l.linger = Some(Duration::from_secs(secs)))
+                }
+            }
             // The gateway goes on with pictures.
             "video" if said["on"] == false => {
                 surface.clear();
@@ -360,16 +372,17 @@ impl State {
         self.look.as_ref().is_some_and(|l| l.full) && !over
     }
 
-    /// While the bot's details show on a Mac that uses a gateway, its screen is on the computer card; it stops
-    /// when they close, unless it fills the window.
+    /// The gateway's screen streams only while it fills the window, which a click on the computer card asks for,
+    /// and for a short while after it closes, small. Details that are only open cost no bandwidth.
     pub fn keep_look(&mut self) {
-        let card = self.inspector.is_open() && self.panel == crate::state::Panel::Home && self.open_bot().is_some() && self.group.is_none();
+        let lingers = self.look_until.is_some_and(|until| Instant::now() < until);
         // Nothing is streamed while the window is closed, minimised or covered; filling the window, the screen
         // fills it again when it shows.
         if !self.visible {
             self.refill |= self.look.as_ref().is_some_and(|l| l.full);
         }
-        let wanted = self.visible && (self.look.as_ref().is_some_and(|l| l.full) || self.refill || card);
+        // Not while the gateway is away, when there is nothing to connect to.
+        let wanted = self.visible && self.macs.away.is_none() && (self.look.as_ref().is_some_and(|l| l.full) || self.refill || lingers);
         match (&self.macs.gateway, &self.link) {
             (Some(gateway), Some(link)) if wanted => {
                 if self.look.is_none() {
@@ -381,12 +394,12 @@ impl State {
             }
             _ => {
                 self.refill &= !self.visible;
-                self.look = None
+                (self.look, self.look_until) = (None, None)
             }
         }
     }
 
-    /// Fills the window with the gateway's screen, to watch, or puts it back on the card.
+    /// Fills the window with the gateway's screen, connecting to it, or closes it.
     pub fn show_look(&mut self, full: bool, tx: &mut rune::Tx) {
         match (&mut self.look, &self.macs.gateway, &self.link) {
             (Some(look), ..) => look.full = full,
@@ -405,20 +418,34 @@ impl State {
         }
     }
 
-    /// Puts the gateway's screen back on the card, as anything else the user opens has to show.
+    /// Closes the gateway's screen, and stops streaming it, as anything else the user opens has to show.
     pub fn close_look(&mut self) {
+        // Whatever the user opened instead shows, even if the window was hidden with the screen filling it.
+        self.refill = false;
         if let Some(look) = self.look.as_mut().filter(|l| l.full) {
             look.let_go();
             look.full = false;
             look.control = false;
             look.listen_for_option(false);
             look.fit(SMALL as f32);
+            // It stays connected for a while, and then the connection closes.
+            let grace = look.linger.unwrap_or(GRACE).max(GRACE);
+            self.look_until = Some(Instant::now() + grace);
+            if let Some(app) = self.app.clone() {
+                std::thread::spawn(move || {
+                    std::thread::sleep(grace + Duration::from_millis(100));
+                    app.update(|s: &mut State, tx: &mut rune::Tx| {
+                        s.keep_look();
+                        tx.instant()
+                    })
+                });
+            }
             self.keep_look()
         }
     }
 
     /// Whether a menu command is the gateway's: while the user has control its shortcut goes there. While only
-    /// watching, the screen goes back on the card first, so that what the command does shows.
+    /// watching, the screen closes first, so that what the command does shows.
     /// A command picked with the mouse is this Mac's: control ends, and it runs here.
     pub fn screen_takes(&mut self, keys: &str, typed: bool) -> bool {
         if !self.look_shown() {

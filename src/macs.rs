@@ -789,6 +789,13 @@ impl Server {
             // The screen, while the user lets their other Macs see it.
             Some("screen") => {
                 let app = lock(&self.window).clone().context("It has no window")?;
+                // How long the other Mac stays connected after the screen closes there, as set here.
+                let (send, get) = std::sync::mpsc::channel();
+                app.update(move |s: &mut State, tx: &mut Tx| {
+                    send.send(s.prefs.mac_screen_linger.max(3)).ok();
+                    tx.instant()
+                });
+                let linger = get.recv_timeout(Duration::from_secs(10)).unwrap_or(3);
                 let allowed = move || -> Result<PathBuf> {
                     let (send, get) = std::sync::mpsc::channel();
                     app.update(move |s: &mut State, tx: &mut Tx| {
@@ -798,7 +805,7 @@ impl Server {
                     get.recv_timeout(Duration::from_secs(10)).context("Its window is busy")?
                 };
                 let mut link = Looking(hearing(from, 256 << 10), to);
-                crate::screen::session(&mut link, &asked["hello"], allowed);
+                crate::screen::session(&mut link, &asked["hello"], linger, allowed);
                 link.1.close();
                 return Ok(());
             }
@@ -1275,6 +1282,8 @@ pub struct Desk {
     pub migrating: Option<crate::migrate::Migrating>,
     /// This Mac's last engine, which may still be stopping. Another one waits for it.
     pub stopping: crate::engine::Engine,
+    /// Set to try the gateway again now, rather than at the next try.
+    pub poke: Arc<AtomicBool>,
 }
 
 /// The gateway said, with this Mac's own key, that this Mac was removed there.
@@ -1336,7 +1345,10 @@ impl State {
         self.approvals.clear();
         self.takeovers.clear();
         self.browser = Default::default();
-        self.view = None
+        self.view = None;
+        if self.panel == crate::state::Panel::Screen {
+            self.panel = crate::state::Panel::Home
+        }
     }
 
     /// The gateway has removed this Mac, so its chats go too.

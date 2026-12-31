@@ -195,7 +195,7 @@ fn home_page(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let gateway = s.look.as_ref().filter(|l| far && l.picture().is_some());
     gateway.inspect(|l| l.seen());
     let live = gateway.and_then(|l| l.frame.as_ref());
-    let awake = gateway.is_some() || s.browser.tabs.iter().any(|t| t.owner_bot_id == bot.id);
+    let awake = (gateway.is_some() || s.browser.tabs.iter().any(|t| t.owner_bot_id == bot.id)) && !(far && (s.link.is_none() || s.macs.away.is_some()));
     let mut screen = el().w(64.0).h(40.0).radius(8.0).continuous_corners().border(0.5, k.c.border_muted).fill(k.c.layer_03);
     screen = match live.or(s.view.as_ref().and_then(|v| v.frame.as_ref()).filter(|_| !far)) {
         // The gateway's screen is blurred on the card, as it is only a sign of life there.
@@ -212,24 +212,32 @@ fn home_page(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             .children((!awake).then(|| label("z", theme::tiny(k), k.c.text_faint).absolute(46.0, 3.0))),
     };
     let title = format!("{}'s computer", bot.name);
+    // While the gateway can't be reached, the card says so and tries again when pressed.
+    let cut_off = far && (s.link.is_none() || s.macs.away.is_some());
     let words = match () {
+        _ if cut_off => "Not connected",
         _ if far && s.look.as_ref().is_some_and(|l| l.fault.is_some()) => "Not shown",
+        // Nothing streams until the card is clicked.
+        _ if far && s.look.is_none() => "Click to watch",
         _ if awake => "Awake",
         _ => "Asleep",
     };
     let state = label(words, theme::tiny(k), if awake { k.c.success.fg } else { k.c.text_faint }).key("screen-state");
-    let computer = match far {
-        // While the gateway doesn't show its screen, the card opens the bots' browser, as on the gateway.
-        true if gateway.is_some() || s.look.as_ref().is_none_or(|l| l.fault.is_none()) => {
-            opens(k, "screen-preview".into(), title.clone(), |s: &mut State, tx: &mut rune::Tx| s.show_look(true, tx)).help("Show its screen")
-        }
+    // On a Mac that uses a gateway the card is only ever the gateway's screen, never the browser.
+    let computer = match () {
+        _ if cut_off => opens(k, "screen-preview".into(), title.clone(), |s: &mut State| s.macs.poke.store(true, std::sync::atomic::Ordering::SeqCst))
+        .help(format!("Connect to {} again", s.their_mac())),
+        _ if far => opens(k, "screen-preview".into(), title.clone(), |s: &mut State, tx: &mut rune::Tx| s.show_look(true, tx)).help("Show its screen"),
         _ => opens(k, "screen-preview".into(), title.clone(), |s: &mut State| s.show_panel(Panel::Screen)).help("Open its browser"),
     };
     let computer = computer
         .min_h(61.0)
         .child(col().grow(1.0).min_w(0.0).child(label(title, k.ty.small, k.c.text_base).truncate()).child(state))
         .child(screen);
-    let why_not = s.look.as_ref().filter(|l| far && l.frame.is_none()).and_then(|l| l.fault.clone());
+    let why_not = match () {
+        _ if cut_off => Some(format!("{} can't be reached. Mochis keeps trying; click the card to try now.", s.their_mac())),
+        _ => s.look.as_ref().filter(|l| far && l.frame.is_none()).and_then(|l| l.fault.clone()),
+    };
     let idea = suggested(s, k, bot);
     // While making one is suggested, there is nothing more to say about routines.
     let routines = idea.is_none().then(|| [heading(k, "Routines").child(new), routines.key("routines")]);
@@ -780,7 +788,7 @@ fn browser(s: &State, k: &Kit) -> El {
 
 /// The gateway's screen, filling the window, as a bot's computer: the user watches until they take
 /// control, and then clicks, scrolls and keys go to the gateway until they stop or press Option twice. The button
-/// at the top, Back to chat, or Option twice while watching, puts it back on the card.
+/// at the top, Back to chat, or Option twice while watching, closes it and stops the stream.
 pub fn look(_: &State, k: &Kit, look: &crate::look::Look, window: (f32, f32)) -> El {
     let white = |a: f32| Color::WHITE.alpha(a);
     let pill = |key: &'static str, words: &str, fill: Color, ink: Color, press: fn(&mut State, &mut rune::Tx)| {

@@ -243,6 +243,8 @@ pub struct State {
     pub visible: bool,
     /// The gateway's screen filled the window as it went off screen.
     pub refill: bool,
+    /// Until when the gateway's screen stays connected after it closed, so that opening it again is quick.
+    pub look_until: Option<std::time::Instant>,
 
     pub prefs: Prefs,
     /// The user's phones, and the page for them.
@@ -385,6 +387,7 @@ impl State {
             focused: true,
             visible: true,
             refill: false,
+            look_until: None,
             prefs: Prefs::default(),
             phones: Default::default(),
             computer: Default::default(),

@@ -247,7 +247,18 @@ fn computer(s: &State, k: &Kit) -> El {
         let title = "Show and use this screen on your other Macs";
         let on = switch(k, "mac-screen", title, s.prefs.mac_screen, State::flip_mac_screen);
         let about = "A Mac that uses this one sees its screen on the bot's computer, and its clicks, scrolls and typing work here.";
-        all = all.child(group(k, "", [setting(k, title, about, on)]).key("mac-screen-group"))
+        let mut rows = vec![setting(k, title, about, on)];
+        if s.prefs.mac_screen {
+            const MINUTES: [u64; 4] = [3, 10, 30, 60];
+            let at = MINUTES.iter().position(|m| *m == s.prefs.mac_screen_linger.max(3));
+            let pick = SegmentedControl::new(&["3 min", "10 min", "30 min", "1 hour"], at).label("Stay connected after closing").on_pick(|s: &mut State, i, _| {
+                s.prefs.mac_screen_linger = MINUTES[i];
+                s.save_prefs()
+            });
+            let about = "After the other Mac closes the screen, it stays connected this long, so it opens again at once. A change applies from its next connection.";
+            rows.push(setting(k, "Stay connected after closing", about, pick.build(k).key("mac-screen-linger")))
+        }
+        all = all.child(group(k, "", rows).key("mac-screen-group"))
     }
     // The phone's screen needs the same two, from the same place.
     if s.prefs.computer_use || s.prefs.phone_screen || s.prefs.mac_screen {

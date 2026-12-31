@@ -56,6 +56,10 @@ pub struct Prefs {
     /// Whether the user's other Macs may see this Mac's screen and use it, when this is their gateway.
     #[serde(default)]
     pub mac_screen: bool,
+    /// How many minutes another Mac stays connected to this screen after it closes, so it opens again quickly.
+    /// Never less than 3, which is what 0, unset, means.
+    #[serde(default)]
+    pub mac_screen_linger: u64,
     /// The Mochis id of every bot, by its id in the engine. It stays the same wherever the bot is copied,
     /// which gives it a new id there.
     pub origins: Vec<(String, String)>,

@@ -441,7 +441,8 @@ pub fn run(mut stream: TcpStream, ws_key: &str, key: &[u8], allowed: impl Fn() -
     }
     ws.get_ref().set_read_timeout(Some(Duration::from_millis(15)))?;
     let mut link = Phone { ws, wire };
-    session(&mut link, &hello, allowed);
+    // A phone keeps no connection after its view closes.
+    session(&mut link, &hello, 0, allowed);
     link.ws.close(None).ok();
     link.ws.flush().ok();
     Ok(())
@@ -477,7 +478,8 @@ impl Link for Phone {
 
 /// Runs a session that said hello until either side leaves. `allowed` gives the helper's socket while the user
 /// lets this one have the screen.
-pub fn session(link: &mut impl Link, hello: &Value, allowed: impl Fn() -> Result<PathBuf> + Send + 'static) {
+/// `linger` is how many minutes the other Mac may stay connected after its view of the screen closes.
+pub fn session(link: &mut impl Link, hello: &Value, linger: u64, allowed: impl Fn() -> Result<PathBuf> + Send + 'static) {
     // Only now, to this one, why it can't have the screen, rather than a connection that just closes.
     let socket = match allowed() {
         Ok(socket) => socket,
@@ -507,7 +509,7 @@ pub fn session(link: &mut impl Link, hello: &Value, allowed: impl Fn() -> Result
     };
     let (s, g) = (shared.clone(), give.clone());
     std::thread::spawn(move || watch(s, g, move || allowed().map(|_| ())));
-    if link.tell(json!({"type": "status", "target": "display"}), &[]).is_err() {
+    if link.tell(json!({"type": "status", "target": "display", "linger": linger * 60}), &[]).is_err() {
         return;
     }
     let (mut input, mut heard, mut pulse, mut seq) = (None, Instant::now(), Instant::now(), 0u64);
