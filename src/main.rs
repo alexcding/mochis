@@ -1803,12 +1803,10 @@ mod tests {
         two.click("join-gateway");
         wait(&mut two, "the bot shows", |s| !s.is_gateway() && s.phase == Phase::Ready && s.bots.len() == 1 && s.ready());
         wait(&mut two, "its folder came", |s| s.macs.shared.folders.values().any(|f| f.join("plan.txt").is_file() && f.join("large.bin").is_file()));
-        // Two choices of its own window, and an edit that the gateway doesn't have yet.
+        // The sidebar is the same on every Mac, so the pin made on the gateway is here too; and an edit that the
+        // gateway doesn't have yet.
+        wait(&mut two, "the pin came", |s| s.bots.first().is_some_and(|b| s.prefs.pinned == [b.id.clone()]));
         let here = two.state.macs.shared.folders.values().next().unwrap().clone();
-        two.update(|s, _| {
-            let id = s.bots[0].id.clone();
-            s.pin(&id)
-        });
         std::fs::write(here.join("plan.txt"), "Friday").unwrap();
 
         // Both windows go on during a move, as each asks the other.
