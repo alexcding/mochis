@@ -39,6 +39,9 @@ if [ -n "${UPDATE_FEED:-}" ] && [ -n "${UPDATE_KEY:-}" ]; then
   updates="  <key>SUFeedURL</key><string>$UPDATE_FEED</string>
   <key>SUPublicEDKey</key><string>$UPDATE_KEY</string>
   <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUAutomaticallyUpdate</key><true/>
+  <key>SUAllowsAutomaticUpdates</key><true/>
+  <key>SUScheduledCheckInterval</key><integer>21600</integer>
 "
 fi
 cat > "$app/Contents/Info.plist" <<PLIST

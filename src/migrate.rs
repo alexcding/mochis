@@ -77,10 +77,21 @@ fn step(words: impl Into<String>) -> Step {
     Step { words: words.into(), part: None }
 }
 
-/// The last thing said in a bot's chat, to find in another copy of it.
+/// The last thing the user or the bot said in its chat, to find in another copy of it. Notes from the engine,
+/// such as a routine that was paused when the bot moved, don't count.
 fn last_said(api: &Api, bot: &str) -> Result<Option<(String, String)>> {
-    let page: Page = api.get(&format!("/v1/agents/{}/conversation-page?limit=10", encode(bot)))?;
-    Ok(page.messages.iter().rev().find(|m| !m.created_at.is_empty() && !m.text.is_empty()).map(|m| (m.created_at.clone(), m.text.clone())))
+    let mut path = format!("/v1/agents/{}/conversation-page?limit=50", encode(bot));
+    for _ in 0..40 {
+        let page: Page = api.get(&path)?;
+        if let Some(m) = page.messages.iter().rev().find(|m| m.author != "system" && !m.created_at.is_empty() && !m.text.is_empty()) {
+            return Ok(Some((m.created_at.clone(), m.text.clone())));
+        }
+        if !page.page_info.has_older {
+            return Ok(None);
+        }
+        path = format!("/v1/agents/{}/conversation-page?limit=50&before={}", encode(bot), encode(&crate::find::cursor(&page.page_info.older_cursor)))
+    }
+    Ok(None)
 }
 
 /// Whether a bot's chat there has this message. Older pages are read only as far back as its time.
@@ -127,6 +138,7 @@ fn scan(own: &Api, gateway: &Gateway, origins: &mut Vec<(String, String)>) -> Re
     let (_door, theirs) = gateway.connect()?;
     let there = gateway.layout("")?.map(|(_, layout)| layout).unwrap_or_default();
     let mut offer = Offer::default();
+    let there_now: Vec<String> = theirs.get::<Vec<Bot>>("/v1/agents")?.into_iter().map(|b| b.id).collect();
     for bot in own.get::<Vec<Bot>>("/v1/agents")? {
         let origin = match prefs::origin_of(origins, &bot.id) {
             Some(origin) => origin.to_owned(),
@@ -141,9 +153,10 @@ fn scan(own: &Api, gateway: &Gateway, origins: &mut Vec<(String, String)>) -> Re
             found => {
                 let Some(said) = last_said(own, &bot.id)? else { continue };
                 let mut seen = false;
-                for id in found {
-                    // One that is gone there isn't a copy any more.
-                    if has_said(&theirs, id, &said).unwrap_or(false) {
+                // One that is gone there isn't a copy any more. Any other trouble stops the look, rather than
+                // offer a second copy of a bot that is there.
+                for id in found.into_iter().filter(|id| there_now.iter().any(|t| t == id)) {
+                    if has_said(&theirs, id, &said)? {
                         seen = true;
                         break;
                     }
@@ -171,6 +184,8 @@ struct Moved {
     bots: usize,
     servers: usize,
     notes: Vec<String>,
+    /// Whether the routines of every bot that moved are paused here.
+    paused: bool,
 }
 
 /// Sends what was chosen to the gateway. Nothing is left there if it fails.
@@ -180,9 +195,13 @@ fn send(own: &Api, gateway: &Gateway, offer: &Offer, mine: &Layout, on: &AtomicB
     let (_door, theirs) = gateway.connect()?;
     let bots: Vec<&Offered> = offer.bots.iter().filter(|b| b.take).collect();
     let id_of = |c: &Value| c["id"].as_str().unwrap_or_default().to_owned();
-    // The bots bring every tool of this Mac's engine, turned off and without their values.
+    // The bots bring every tool of this Mac's engine, turned off and without their values. Only those are
+    // put right or taken away: a tool someone adds there meanwhile stays.
     let had: Vec<String> = servers_all(&theirs)?.iter().map(id_of).collect();
-    let tagalongs = || -> Result<Vec<Value>> { Ok(servers_all(&theirs)?.into_iter().filter(|c| !had.contains(&id_of(c))).collect()) };
+    let here = servers_all(own)?;
+    let brought = |c: &Value| here.iter().any(|h| same_server(h, c) || h["name"] == c["name"]);
+    let tagalongs = || -> Result<Vec<Value>> { Ok(servers_all(&theirs)?.into_iter().filter(|c| !had.contains(&id_of(c)) && brought(c)).collect()) };
+    let bots_before: Vec<String> = theirs.get::<Vec<Bot>>("/v1/agents")?.into_iter().map(|b| b.id).collect();
     let mut came: Vec<(String, String)> = vec![];
     let mut notes = vec![];
     if !bots.is_empty() {
@@ -202,7 +221,18 @@ fn send(own: &Api, gateway: &Gateway, offer: &Offer, mine: &Layout, on: &AtomicB
         };
         let taken = backup::take_in(&theirs, export.size, &export.sha256, false, next);
         export.done(own);
-        let back = taken?;
+        let back = match taken {
+            Ok(back) => back,
+            // It may have gone wrong after the bots arrived. Those that did, with the names of these, go again.
+            Err(e) => {
+                let names: Vec<&str> = bots.iter().map(|b| b.name.as_str()).collect();
+                let arrived: Vec<String> = theirs.get::<Vec<Bot>>("/v1/agents").unwrap_or_default().into_iter().filter(|b| !bots_before.contains(&b.id) && names.contains(&b.name.as_str())).map(|b| b.id).collect();
+                if let Err(left) = sweep(&theirs, &arrived) {
+                    return Err(e.context(format!("Some bots may be left on {there}, and can be deleted there. {left:#}")));
+                }
+                return Err(e);
+            }
+        };
         notes.extend(back.notes.into_iter().filter(|n| !n.contains("MCP server")));
         came = back.bots
     }
@@ -228,11 +258,14 @@ fn send(own: &Api, gateway: &Gateway, offer: &Offer, mine: &Layout, on: &AtomicB
     let drop = |config: &Value| theirs.send("POST", "/v1/mcp-servers/delete", Some(json!({"mcpServerId": id_of(config)})));
     if let Err(e) = finish() {
         tell(step("Undoing"));
-        sweep(&theirs, &new).ok();
+        let swept = sweep(&theirs, &new);
         for config in tagalongs().unwrap_or_default() {
             drop(&config).ok();
         }
-        return Err(e);
+        return Err(match swept {
+            Ok(_) => e,
+            Err(left) => e.context(format!("The bots that arrived may be left on {there}, and can be deleted there. {left:#}")),
+        });
     }
     // The tools come last, as they do no harm without the bots. One that came along is put right, or
     // removed if it wasn't chosen. The bots are there by now, so what goes wrong from here is only said.
@@ -268,12 +301,15 @@ fn send(own: &Api, gateway: &Gateway, offer: &Offer, mine: &Layout, on: &AtomicB
         }
     }
     // The bots that moved are there now. Here they wait, with nothing that starts by itself.
+    let mut paused = true;
     for (old, _) in &came {
         if let Err(e) = macs::pause_all_of(own, "agent", old) {
-            eprintln!("Couldn't pause the routines of a bot that moved. {e:#}")
+            paused = false;
+            let name = bots.iter().find(|b| b.id == *old).map_or("A bot", |b| b.name.as_str());
+            notes.push(format!("The routines of {name} couldn't be paused on this Mac, and may also run here if you disconnect. {e:#}"))
         }
     }
-    Ok(Moved { bots: came.len(), servers, notes })
+    Ok(Moved { bots: came.len(), servers, notes, paused })
 }
 
 /// The gateway's sidebar with the bots that came: in sections of the same name, pinned if they were, and with
@@ -310,7 +346,10 @@ fn words(moved: &Moved, there: &str) -> String {
         (b, s) => format!("{} and {}", count(b, "bot", "bots"), count(s, "tool", "tools")),
     };
     let first = format!("Moved {what} to {there}.");
-    let kept = (moved.bots > 0).then(|| "They stay on this Mac too, with their routines paused, and come back if you disconnect.".to_owned());
+    let kept = (moved.bots > 0).then(|| match moved.paused {
+        true => "They stay on this Mac too, with their routines paused, and come back if you disconnect.".to_owned(),
+        false => "They stay on this Mac too, and come back if you disconnect.".to_owned(),
+    });
     [first].into_iter().chain(kept).chain(moved.notes.iter().cloned()).collect::<Vec<_>>().join(" ")
 }
 
@@ -442,7 +481,9 @@ impl State {
                             m.step = None
                         }
                         if on.load(Ordering::SeqCst) {
-                            s.macs.fault = Some(format!("Nothing was moved. {e:#}"))
+                            // Only when everything was undone is it sure that nothing moved.
+                            let text = format!("{e:#}");
+                            s.macs.fault = Some(if text.contains("may be left on") { format!("The move didn't finish. {text}") } else { format!("Nothing was moved. {text}") })
                         }
                     }
                 }
@@ -484,6 +525,23 @@ mod tests {
         assert_eq!(joined.sections, [("Work".to_owned(), of(&["x", "A"])), ("Home".to_owned(), of(&["C"]))]);
         assert_eq!(joined.pinned, of(&["C"]));
         assert_eq!(joined.origins, [("x".to_owned(), "ox".to_owned()), ("A".to_owned(), "oa".to_owned()), ("C".to_owned(), "oc".to_owned())]);
+        // An id the gateway gave a bot that came, before it heard the real one, goes.
+        let given = Layout { origins: vec![("A".into(), "made-up".into())], ..Default::default() };
+        assert_eq!(join(given, &mine, &offer, &came).origins, [("A".to_owned(), "oa".to_owned()), ("C".to_owned(), "oc".to_owned())]);
+    }
+
+    #[test]
+    fn the_offer_waits_quietly_and_moving_holds_everything() {
+        let mut m = sample();
+        assert!(!m.open && m.step.is_none());
+        // Looking finds nothing yet: the engine is busy, but the user isn't stopped.
+        let looking = Migrating { offer: Offer::default(), step: Some(step("Looking")), open: false, on: Arc::default() };
+        assert!(looking.step.is_some() && looking.offer.is_empty());
+        m.step = Some(step("Copying"));
+        assert!(!m.offer.is_empty() && m.offer.taken() == 3);
+        m.offer.bots[0].take = false;
+        m.offer.servers[0].take = false;
+        assert_eq!(m.offer.taken(), 1);
     }
 
     #[test]
@@ -496,9 +554,12 @@ mod tests {
 
     #[test]
     fn the_notice_says_what_moved() {
-        let moved = |bots, servers| Moved { bots, servers, notes: vec![] };
+        let moved = |bots, servers| Moved { bots, servers, notes: vec![], paused: true };
         assert!(words(&moved(2, 0), "Mac mini").starts_with("Moved 2 bots to Mac mini. They stay"));
         assert_eq!(words(&moved(0, 1), "Mac mini"), "Moved 1 tool to Mac mini.");
-        assert!(words(&moved(1, 2), "Mac mini").starts_with("Moved 1 bot and 2 tools to Mac mini."))
+        assert!(words(&moved(1, 2), "Mac mini").starts_with("Moved 1 bot and 2 tools to Mac mini."));
+        let unpaused = Moved { paused: false, notes: vec!["The routines of Ada couldn't be paused on this Mac.".into()], ..moved(1, 0) };
+        let said = words(&unpaused, "Mac mini");
+        assert!(!said.contains("routines paused") && said.contains("couldn't be paused"), "{said}")
     }
 }

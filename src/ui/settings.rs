@@ -879,12 +879,17 @@ fn shortcuts(k: &Kit) -> El {
     group(k, "", rows)
 }
 
-/// Updates, which Mochis looks for by itself each day, or now.
-fn updates(k: &Kit) -> El {
+/// Updates, which Mochis looks for and downloads by itself, or now.
+fn updates(s: &State, k: &Kit) -> El {
     match crate::update::unavailable() {
+        _ if s.update_ready.is_some() => {
+            let now = Button::new("Restart to Update").variant(ButtonVariant::Submit).on_press(State::restart_to_update);
+            let version = s.update_ready.as_deref().filter(|v| !v.is_empty()).map_or("A new version".to_owned(), |v| format!("Mochis {v}"));
+            setting(k, "Updates", &format!("{version} is ready. It is installed when Mochis quits, or now"), now.build(k).key("update-now"))
+        }
         _ if crate::update::running() => {
             let check = Button::new("Check Now").variant(ButtonVariant::Ghost).on_press(|_: &mut State| crate::update::check());
-            setting(k, "Updates", "Mochis looks for a newer version each day, and asks you before it installs one", check.build(k).key("check-updates"))
+            setting(k, "Updates", "Mochis looks for a newer version a few times a day and downloads it. A button in the sidebar then restarts into it", check.build(k).key("check-updates"))
         }
         Some(why) => setting(k, "Updates", why, row()),
         None => setting(k, "Updates", "Couldn't start the updater in this copy of Mochis", row()),
@@ -905,7 +910,7 @@ fn about(s: &State, k: &Kit) -> El {
     let data = s.is_gateway().then(|| setting(k, "Your data", "Chats, memory and files, kept on this Mac", show.build(k).key("show-data")));
     group(k, "", [
         setting(k, "Mochis", &format!("Version {}, for personal use", env!("CARGO_PKG_VERSION")), row()),
-        updates(k),
+        updates(s, k),
         link("OpenBot", &format!("The engine that runs your bots, version {VERSION}"), "https://github.com/openbot-hub/openbot"),
         link("Bloub", "The flat, plush, sticker and matrix avatars, by Jérémy Perret and MeowSora", BLOUB),
         link("Inter", "The font, by Rasmus Andersson and others", "https://github.com/rsms/inter"),

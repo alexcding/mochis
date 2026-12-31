@@ -281,7 +281,7 @@ fn group(s: &State, k: &Kit) -> El {
             .items_center()
             .pt(12.0)
             .child(super::face(s, k, &Chat::Channel(id.clone()), 68.0))
-            .child(row().w_full().pt(11.5).justify_center().child(label(&c.name, title(), k.c.text_base).wrap().align(rune::Align::Center)))
+            .child(col().w_full().pt(11.5).items_center().child(label(&c.name, title(), k.c.text_base).wrap().w_full().min_w(0.0).align(rune::Align::Center)))
             .child(tabs),
     );
     if s.panel == Panel::Members {
@@ -598,7 +598,7 @@ fn library(s: &State, k: &Kit, bot: &Bot, layer: &mut Vec<El>) -> El {
         .child(col().grow(1.0).min_w(0.0).ml(-6.0).child(search.build(&bare(k, k.ty.ui)).key("file-search")));
     let empty = if words.is_empty() { "Pages, files, and apps this Bot makes show up here" } else { "No files with that name" };
     let body = if rows.is_empty() {
-        row().w_full().py(26.0).justify_center().child(label(empty, k.ty.ui, k.c.text_faint).wrap().max_w(230.0).align(rune::Align::Center))
+        col().w_full().py(26.0).items_center().child(label(empty, k.ty.ui, k.c.text_faint).wrap().w_full().min_w(0.0).max_w(230.0).align(rune::Align::Center))
     } else {
         card(k).padding(4.0).children(rows)
     };

@@ -89,12 +89,13 @@ impl State {
     pub fn set_language(&mut self, code: &str) {
         self.prefs.language = code.to_owned();
         self.save_prefs();
-        self.tell_language()
+        self.tell_language(true)
     }
 
-    /// Tells the bots. A Mac that uses another's bots tells them only what the user picked on it.
-    pub fn tell_language(&mut self) {
-        if !self.is_gateway() && self.prefs.language.is_empty() {
+    /// Tells the bots. On connecting, a Mac that uses another's bots tells them only a language the user
+    /// picked on it. Picked, even "Same as this Mac", it always does.
+    pub fn tell_language(&mut self, picked: bool) {
+        if !picked && !self.is_gateway() && self.prefs.language.is_empty() {
             return;
         }
         let code = self.language();

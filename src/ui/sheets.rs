@@ -325,7 +325,7 @@ fn channel(s: &State, k: &Kit, form: &ChannelForm, window: f32, layer: &mut Vec<
                 ))
                 .child(field(k, "Bots", boxed(k).px(16.0).py(10.0).gap(8.0).children(members)))
                 .child(field(k, "Lead", boxed(k).px(7.5).child(lead)))
-                .child(row().px(16.0).child(label("The lead takes messages that aren't for a particular bot.", k.ty.small, k.c.text_faint).wrap()));
+                .child(col().px(16.0).items_center().child(label("The lead takes messages that aren't for a particular bot.", k.ty.small, k.c.text_faint).wrap().w_full().min_w(0.0)));
     sheet(k, Dialog::new("channel-sheet", "Group Settings").width(440.0), "Group Settings", within(body, 460.0 + 30.0 * s.bots.len() as f32, window), buttons(k, "Save", ready, State::save_channel))
 }
 
@@ -414,7 +414,7 @@ fn delete(s: &State, k: &Kit, target: &Target) -> Dialog {
         .gap(8.0)
         .child(wide(k, "cancel", "Cancel", k.c.text_base.alpha(if k.dark { 0.12 } else { 0.08 }), k.c.text_base, true, close))
         .child(wide(k, "delete", "Delete", k.c.danger.fg, Color::WHITE, true, State::delete));
-    let body = row().w_full().px(12.0).pt(8.0).justify_center().child(label(body, k.ty.ui, k.c.text_muted).wrap().align(rune::Align::Center));
+    let body = col().w_full().px(12.0).pt(8.0).items_center().child(label(body, k.ty.ui, k.c.text_muted).wrap().w_full().min_w(0.0).align(rune::Align::Center).key("delete-words"));
     sheet(k, Dialog::alert("delete-sheet", title.clone()).width(360.0), &title, body, ends)
 }
 

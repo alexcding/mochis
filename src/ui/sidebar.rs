@@ -1,6 +1,6 @@
 //! The roster of bots and groups, and the box that jumps to one.
 use super::theme::tiny;
-use super::{BAR, BELL, DOWN, SIDE, FOLDER, FOLDER_ADD, GEAR, STORE, HIDE, MUTE, PENCIL, PIN, TRASH, UP, avatar, face, face_on, first_line, label, plain, round, wash};
+use super::{BAR, BELL, DOWN, SIDE, FOLDER, FOLDER_ADD, GEAR, STORE, UPDATE, HIDE, MUTE, PENCIL, PIN, TRASH, UP, avatar, face, face_on, first_line, label, plain, round, wash};
 use crate::forms::{Sheet, Target};
 use crate::avatar::Mood;
 use crate::state::{Chat, Jump, Naming, Pane, Spot, State};
@@ -25,6 +25,25 @@ fn header(k: &Kit, key: String, title: &str) -> El {
     row().key(key).w_full().h(28.0).px(8.0).gap(6.0).center_y().radius(10.0).hover_fill(k.c.hover).hover_group().role("button").label(title).focusable(true)
 }
 
+/// An update has downloaded: one press installs it and opens the new Mochis.
+fn update_button(s: &State, k: &Kit, compact: bool) -> Option<El> {
+    let version = s.update_ready.as_deref()?;
+    let words = if version.is_empty() { "Restart to Update".to_owned() } else { format!("Restart to update to {version}") };
+    let accent = k.c.text_accent;
+    let button = row()
+        .key("update-ready")
+        .size(32.0, 32.0)
+        .center()
+        .radius(16.0)
+        .hover_fill(k.c.hover)
+        .role("button")
+        .label(&words)
+        .focusable(true)
+        .on_press(State::restart_to_update)
+        .child(rune::icon(&UPDATE, 19.0).color(accent));
+    Some(if compact { row().w_full().justify_center().child(button) } else { button })
+}
+
 pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     context(s, k, layer);
     section_menu(s, k, layer);
@@ -45,6 +64,7 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(plain(&SIDE, "Show names", State::toggle_compact, k).key("toggle-sidebar"))
             .child(plain(&glyphs::PLUS, "New Bot", State::new_bot, k).key("add"))
             .child(plain(&super::FIND, "Search", find, k).key("find"))
+            .children(update_button(s, k, true))
             .child(plain(&STORE, "Marketplace", State::open_market, k).key("market"))
             .children(who.map(|who| row().mt(8.0).child(who)));
         // The faces come once the names are gone.
@@ -67,7 +87,8 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let who = who.child(initials).child(label(&s.user, k.ty.ui_medium, k.c.text_base).truncate().min_w(0.0));
     let who = row().grow(1.0).min_w(0.0).children(named.then(|| user_menu(s, k, who, layer)));
     let store = round(&STORE, "Marketplace", State::open_market, k).key("market");
-    let foot = row().w_full().pl(16.0).pr(20.0).pt(10.0).pb(12.0).gap(9.0).center_y().child(who).children(near_limit(s, k)).child(store);
+    let update = update_button(s, k, false);
+    let foot = row().w_full().pl(16.0).pr(20.0).pt(10.0).pb(12.0).gap(9.0).center_y().child(who).children(near_limit(s, k)).children(update).child(store);
     let mut list = roster().px(12.0).pt(8.0).pb(18.0);
     let pinned = s.pinned();
     if !pinned.is_empty() || s.dragging.is_some() {

@@ -306,6 +306,10 @@ pub struct State {
     /// The open select or menu.
     pub menu: Option<String>,
     pub notice: Option<String>,
+    /// The version of an update that has downloaded and waits to be installed.
+    pub update_ready: Option<String>,
+    /// The user pressed it once already, and was told that a bot is at work.
+    pub update_sure: bool,
     pub sidebar: PaneState,
     /// Whether it showed only faces before its edge was dragged, and how wide it is with names.
     pub narrow: bool,
@@ -419,6 +423,8 @@ impl State {
             permission: None,
             menu: None,
             notice: None,
+            update_ready: None,
+            update_sure: false,
             sidebar: PaneState::new(SIDEBAR).range(COMPACT, 400.0).auto_collapse(false),
             narrow: false,
             names: SIDEBAR,
@@ -524,7 +530,7 @@ impl State {
         self.refresh();
         self.pause_old();
         self.start_computer();
-        self.tell_language();
+        self.tell_language(false);
         self.follow_layout();
         self.sweep_strays()
     }
@@ -543,7 +549,7 @@ impl State {
         (self.prefs, self.prefs_file, self.user) = (old.prefs, old.prefs_file, old.user);
         (self.phones, self.backup, self.macs, self.computer) = (old.phones, old.backup, old.macs, old.computer);
         (self.sidebar, self.narrow, self.names, self.inspector) = (old.sidebar, old.narrow, old.names, old.inspector);
-        (self.quick_key, self.permission, self.settings) = (old.quick_key, old.permission, old.settings);
+        (self.quick_key, self.permission, self.settings, self.update_ready) = (old.quick_key, old.permission, old.settings, old.update_ready);
         let server = self.macs.server.as_ref().map(|s| s.saved()).unwrap_or_default();
         (self.macs.on, self.macs.macs, self.macs.gateway) = (false, server.macs, server.gateway);
         (self.macs.kept, self.macs.away, self.macs.outbox) = (None, None, Default::default());

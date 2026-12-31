@@ -29,7 +29,7 @@ There is no account to make and no server of ours. Mochis uses the logins of the
 - **Backups** in your iCloud Drive, which another Mac can restore
 - **Notifications** when a bot is done or needs you. Right-click a chat to mute it
 - **Rules** that answer a bot's requests for you: always ask, or never ask
-- **Updates**: a release looks for a newer one each day and asks you before it installs it
+- **Updates**: a release downloads a newer one by itself, and a button in the sidebar restarts into it
 - Approvals, queued messages, attachments, pasted pictures and usage limits
 
 ## Run

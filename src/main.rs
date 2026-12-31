@@ -216,7 +216,7 @@ fn app() -> App<State> {
                 s.start_backup(paths.backup());
                 s.user = user();
                 mac::install(app_for_bar, picked);
-                update::start();
+                update::start(s.app.clone());
                 hear_clicks(s.app.clone());
                 set_quick(s);
                 s.sync_menu_bar();
@@ -502,6 +502,16 @@ mod tests {
         window.click("migrate-review");
         window.frame(0.016);
         assert!(window.find("migrate-offer").is_some() && window.find("migrate-review").is_none());
+        // While it moves, the list can't be folded or changed, and Not Now does nothing.
+        window.update(|s, _| s.macs.migrating.as_mut().unwrap().step = Some(moving::Step { words: "Copying".into(), part: None }));
+        window.update(|s, _| {
+            s.open_offer();
+            s.flip_offered(0);
+            s.not_now()
+        });
+        let m = window.state.macs.migrating.as_ref().unwrap();
+        assert!(m.open && m.offer.bots[0].take && window.state.is_migrating() && window.state.is_moving());
+        window.update(|s, _| s.macs.migrating.as_mut().unwrap().step = None);
         window.click("offer-2");
         window.frame(0.016);
         let taken = |w: &Runtime<State>| w.state.macs.migrating.as_ref().map(|m| (m.offer.bots.iter().map(|b| b.take).collect::<Vec<_>>(), m.offer.servers[0].take));
@@ -599,6 +609,51 @@ mod tests {
         for _ in 0..frames {
             window.frame(1.0 / 60.0);
         }
+    }
+
+    #[test]
+    fn the_words_of_a_dialog_stay_inside_it() {
+        let mut window = window("pinned", false);
+        let bot = window.state.bots[0].id.clone();
+        window.update(move |s, _| s.sheet = forms::Sheet::Delete(forms::Target::Bot(bot)));
+        run(&mut window, 30);
+        let (words, _) = window.presented("delete-words").expect("the words show");
+        let (cancel, _) = window.presented("cancel").unwrap();
+        let (delete, _) = window.presented("delete").unwrap();
+        // Within the width of the two buttons, which is the dialog's inside.
+        assert!(words[0] >= cancel[0] - 0.5 && words[0] + words[2] <= delete[0] + delete[2] + 0.5, "{words:?} {cancel:?} {delete:?}");
+    }
+
+    #[test]
+    fn a_downloaded_update_waits_behind_one_button() {
+        let mut window = window("pinned", false);
+        run(&mut window, 10);
+        assert!(window.find("update-ready").is_none(), "nothing to install, no button");
+        window.update(|s, _| s.update_ready = Some("0.1.2".into()));
+        run(&mut window, 10);
+        // Before the Marketplace, in both widths of the sidebar.
+        let x = |w: &Runtime<State>, key: &str| w.presented(key).unwrap().0[0];
+        assert!(x(&window, "update-ready") < x(&window, "market"));
+        // Not while bots move, and a bot at work makes it ask once.
+        window.update(|s, _| s.macs.migrating = Some(migrate::sample()));
+        window.update(|s, _| s.macs.migrating.as_mut().unwrap().step = Some(moving::Step { words: "Copying".into(), part: None }));
+        window.click("update-ready");
+        window.frame(0.016);
+        assert!(window.state.notice.as_deref().is_some_and(|n| n.starts_with("Bots are being moved")));
+        window.update(|s, _| s.macs.migrating = None);
+        let bot = window.state.bots[0].id.clone();
+        window.update(move |s, _| {
+            s.turns.insert(bot, Default::default());
+        });
+        window.click("update-ready");
+        window.frame(0.016);
+        assert!(window.state.notice.as_deref().is_some_and(|n| n.contains("is at work")));
+        window.click("update-ready");
+        window.frame(0.016);
+        assert!(window.state.notice.as_deref().is_some_and(|n| n.starts_with("Installing the update")));
+        window.update(|s, _| s.toggle_compact());
+        run(&mut window, 40);
+        assert!(window.find("update-ready").is_some() && window.presented("update-ready").unwrap().0[1] < window.presented("market").unwrap().0[1]);
     }
 
     #[test]
@@ -1127,6 +1182,25 @@ mod tests {
         window.state.engine.stop()
     }
 
+    /// The messages of a bot's chat that the user sees, counted.
+    fn visible(api: &api::Api, bot: &str) -> usize {
+        let (mut count, mut path) = (0, format!("/v1/agents/{}/conversation-page?limit=50", api::encode(bot)));
+        for _ in 0..40 {
+            let page: types::Page = api.get(&path).unwrap();
+            count += page.messages.len();
+            if !page.page_info.has_older {
+                break;
+            }
+            path = format!("/v1/agents/{}/conversation-page?limit=50&before={}", api::encode(bot), api::encode(&find::cursor(&page.page_info.older_cursor)));
+        }
+        count
+    }
+
+    fn routines_of(api: &api::Api, bot: &str) -> Vec<(String, bool)> {
+        let all: Vec<serde_json::Value> = api.get(&format!("/v1/agents/{}/routines", api::encode(bot))).unwrap();
+        all.iter().map(|r| (r["name"].as_str().unwrap_or_default().to_owned(), r["active"] == true)).collect()
+    }
+
     /// A Mac with a bot and a tool of its own connects to a gateway, and moves them there. Then nothing is offered
     /// again, and its own bot is back when it disconnects. Uses a little of the user's Claude plan.
     #[test]
@@ -1166,6 +1240,18 @@ mod tests {
         std::fs::write(folder.join(".agents/skills/handmade/SKILL.md"), "---\nname: handmade\ndescription: Made by hand.\n---\nHello.\n").unwrap();
         std::fs::create_dir_all(folder.join("Downloads")).unwrap();
         std::fs::write(folder.join("Downloads/report.csv"), "plums,3\n").unwrap();
+        // A routine that runs on the gateway after the move, and is paused here. A tool and a bot that aren't
+        // picked stay behind.
+        let routine = serde_json::json!({"name": "Daily", "instruction": "Say hello.", "active": true, "timezone": "UTC", "schedule": {"kind": "daily", "time": "04:00"}});
+        other.state.link.as_ref().unwrap().api.post::<serde_json::Value>(&format!("/v1/agents/{}/routines", own.id), routine).unwrap();
+        let quinces = serde_json::json!({"config": {"id": "", "name": "Quinces", "transport": "stdio", "enabled": false, "command": "/bin/cat", "args": ["--quinces"],
+            "env": [], "envPassthrough": [], "workingDirectory": "", "url": "", "headers": []}});
+        other.state.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/mcp-servers/save", quinces).unwrap();
+        let model = other.state.models.iter().find(|m| m.id.contains("haiku")).map(|m| (m.provider.clone(), m.id.clone())).expect("a Haiku model");
+        let stays = serde_json::json!({"name": "Stays", "description": "", "provider": model.0, "model": model.1, "reasoningEffort": "low", "avatarSeed": "stays", "avatarHue": null, "initialMessage": forms::INTRODUCTION});
+        other.state.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/agents", stays).unwrap();
+        wait(&mut other, "the second bot is made", |s| s.bots.len() == 2 && s.turns.is_empty());
+        let said = visible(&other.state.link.as_ref().unwrap().api, &own.id);
 
         // SAFETY: as above.
         unsafe { std::env::set_var("BOTS_DATA", &root) };
@@ -1185,10 +1271,18 @@ mod tests {
         other.click("join-gateway");
         wait_for(&mut other, "what it has is offered", 90, |s| s.macs.migrating.as_ref().is_some_and(|m| m.step.is_none()));
         let offer = other.state.macs.migrating.as_ref().unwrap().offer.clone();
-        assert_eq!(offer.bots.iter().map(|b| (b.id.as_str(), b.origin.as_str(), b.changed)).collect::<Vec<_>>(), [(own.id.as_str(), origin.as_str(), false)]);
+        let first = offer.bots.iter().find(|b| b.id == own.id).expect("its first bot is offered");
+        assert_eq!((first.origin.as_str(), first.changed, offer.bots.len()), (origin.as_str(), false, 2));
         let mut tools = offer.servers.iter().map(|t| (t.name.as_str(), t.needs.is_none())).collect::<Vec<_>>();
         tools.sort();
-        assert_eq!(tools, [("Damsons", true), ("Plums", true)], "and not Mochis's own tool");
+        assert_eq!(tools, [("Damsons", true), ("Plums", true), ("Quinces", true)], "and not Mochis's own tool");
+        // Stays and Quinces aren't picked.
+        let left = offer.bots.iter().position(|b| b.name == "Stays").unwrap();
+        let quince = offer.bots.len() + offer.servers.iter().position(|t| t.name == "Quinces").unwrap();
+        other.update(move |s, _| {
+            s.flip_offered(left);
+            s.flip_offered(quince)
+        });
         wait(&mut other, "the gateway's bot shows", |s| s.phase == Phase::Ready && s.bots.len() == 1 && s.bots[0].id == gateway.state.bots[0].id);
         other.click("migrate-review");
         other.frame(0.016);
@@ -1209,21 +1303,37 @@ mod tests {
         let tools = gateway.state.link.as_ref().unwrap().api.get::<serde_json::Value>("/v1/mcp-servers").unwrap().to_string();
         assert!(tools.contains("--plums") && tools.matches("\"Plums\"").count() == 1, "{tools}");
         assert!(tools.contains("plum-key") && tools.matches("\"Damsons\"").count() == 1, "the app came with its key: {tools}");
+        assert!(!tools.contains("Quinces"), "a tool that wasn't picked isn't there: {tools}");
+        assert!(!gateway.state.bots.iter().any(|b| b.name == "Stays"), "a bot that wasn't picked stays");
+        let there_api = &gateway.state.link.as_ref().unwrap().api;
+        assert_eq!(visible(there_api, &new.id), said, "every message of its chat came");
+        assert_eq!(routines_of(there_api, &new.id), [("Daily".to_owned(), true)], "its routine runs there");
         wait(&mut other, "the second Mac shows it too", |s| s.bots.len() == 2 && s.prefs.sections.iter().any(|x| x.name == "Mine" && x.chats == [new.id.clone()]));
 
-        // What is there already isn't offered again.
+        // What is there already isn't offered again: only what stayed is, and the list opens when asked.
         other.update(|s, _| {
             s.notice = None;
             s.check_own()
         });
-        wait_for(&mut other, "nothing is left to move", 90, |s| s.macs.migrating.is_none() && s.notice.as_deref().is_some_and(|n| n.ends_with("has everything this Mac has.")));
+        wait_for(&mut other, "only what stayed is offered", 90, |s| s.macs.migrating.as_ref().is_some_and(|m| m.step.is_none()));
+        let offer = other.state.macs.migrating.as_ref().unwrap();
+        assert!(offer.open, "asked, it shows the list");
+        assert_eq!(offer.offer.bots.iter().map(|b| (b.name.as_str(), b.changed)).collect::<Vec<_>>(), [("Stays", false)]);
+        assert_eq!(offer.offer.servers.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Quinces"]);
+        other.update(|s, _| s.not_now());
 
         other.update(|s, _| s.set_gateway(None));
-        wait_for(&mut other, "its own bot is back", 60, |s| s.is_gateway() && s.phase == Phase::Ready && s.bots.len() == 1 && s.bots[0].id == own.id);
+        wait_for(&mut other, "its own bots are back", 60, |s| s.is_gateway() && s.phase == Phase::Ready && s.bots.len() == 2 && s.bot(&own.id).is_some());
         assert_eq!(other.state.prefs.sections.iter().map(|x| (x.name.as_str(), x.chats.clone())).collect::<Vec<_>>(), [("Mine", vec![own.id.clone()])]);
+        assert_eq!(routines_of(&other.state.link.as_ref().unwrap().api, &own.id), [("Daily".to_owned(), false)], "here its routine waits, paused");
 
         // A chat with it here that the gateway doesn't have makes it worth moving again, as a second bot.
-        other.update(|s, _| s.settings = None);
+        let first = own.id.clone();
+        other.update(move |s, _| {
+            s.settings = None;
+            s.show(state::Chat::Bot(first))
+        });
+        wait(&mut other, "its chat shows", |s| s.ready() && s.turns.is_empty());
         say(&mut other, "Say only: pear.".into());
         wait(&mut other, "it answers here", |s| s.turns.is_empty() && s.page.messages.last().is_some_and(|m| m.author == "assistant" && m.text.to_lowercase().contains("pear")));
         gateway.update(|s, _| s.open_settings(Pane::Macs));
@@ -1237,8 +1347,10 @@ mod tests {
         });
         wait_for(&mut other, "it is offered again", 90, |s| s.macs.migrating.as_ref().is_some_and(|m| m.step.is_none()));
         let offer = other.state.macs.migrating.as_ref().unwrap().offer.clone();
-        assert_eq!(offer.bots.iter().map(|b| (b.id.as_str(), b.changed)).collect::<Vec<_>>(), [(own.id.as_str(), true)]);
-        assert!(offer.servers.is_empty());
+        let mut again = offer.bots.iter().map(|b| (b.name.clone(), b.id == own.id, b.changed)).collect::<Vec<_>>();
+        again.sort();
+        assert_eq!(again, [(own.name.clone(), true, true), ("Stays".to_owned(), false, false)]);
+        assert_eq!(offer.servers.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Quinces"]);
         other.state.engine.stop();
         gateway.state.engine.stop()
     }
@@ -1261,6 +1373,63 @@ mod tests {
         let answer = window.state.page.messages.last().unwrap().text.to_lowercase();
         assert!(["pomme", "banane", "fraise", "orange", "poire", "cerise", "mangue", "raisin", "ananas", "kiwi", "pêche", "citron"].iter().any(|f| answer.contains(f)), "{answer} {}", rules(&window));
         window.state.engine.stop()
+    }
+
+    /// A move that is stopped at once leaves nothing on the gateway, and can be started again.
+    #[test]
+    #[ignore = "needs the engine and an account"]
+    fn a_stopped_move_leaves_nothing_there() {
+        use state::Pane;
+        let root = std::path::PathBuf::from(std::env::var_os("BOTS_DATA").expect("set BOTS_DATA, so this stays out of your own data"));
+        let second = root.join("second");
+        std::fs::create_dir_all(&second).unwrap();
+        // SAFETY: nothing else reads it yet.
+        unsafe { std::env::set_var("BOTS_DATA", &second) };
+        let mut other = app().headless_runtime_with_on_ready((1120.0, 900.0), Env::default());
+        wait(&mut other, "its own first bot replied", |s| s.ready() && s.bots.len() == 1 && s.turns.is_empty() && s.page.messages.iter().any(|m| m.author != "user" && !m.text.is_empty()));
+        let tool = serde_json::json!({"config": {"id": "", "name": "Figs", "transport": "stdio", "enabled": false, "command": "/bin/cat", "args": ["--figs"],
+            "env": [], "envPassthrough": [], "workingDirectory": "", "url": "", "headers": []}});
+        other.state.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/mcp-servers/save", tool).unwrap();
+
+        // SAFETY: as above.
+        unsafe { std::env::set_var("BOTS_DATA", &root) };
+        let mut gateway = live_window();
+        let tools_there = |g: &Runtime<State>| g.state.link.as_ref().unwrap().api.get::<serde_json::Value>("/v1/mcp-servers").unwrap().to_string();
+        let had = (gateway.state.bots.len(), tools_there(&gateway).contains("--figs"));
+        gateway.update(|s, _| s.open_settings(Pane::Macs));
+        gateway.frame(0.016);
+        gateway.click("macs-on");
+        gateway.frame(0.016);
+        let code = gateway.state.macs.code.clone().expect("a code to copy");
+        let place = std::env::var("BOTS_PLACE").unwrap_or("127.0.0.1".into());
+        let code = format!("{}@{place}", code.split_once('@').unwrap().0);
+        other.update(move |s, _| {
+            s.open_settings(Pane::Macs);
+            s.macs.invitation = rune::TextEdit::new(code);
+            s.join_gateway()
+        });
+        wait_for(&mut other, "what it has is offered", 90, |s| s.macs.migrating.as_ref().is_some_and(|m| m.step.is_none()));
+        assert!(!other.state.is_moving(), "looking at its own bots didn't stop the user");
+        wait(&mut other, "the gateway's bot shows", |s| s.phase == Phase::Ready && s.bots.len() == 1);
+        other.update(|s, _| {
+            s.open_offer();
+            s.migrate();
+            assert!(s.is_moving() && s.is_busy_with_own(), "while it moves, nothing else changes");
+            s.stop_migrating()
+        });
+        wait_for(&mut other, "it stopped", 180, |s| s.macs.migrating.as_ref().is_some_and(|m| m.step.is_none()));
+        assert!(other.state.macs.fault.is_none(), "stopping isn't a fault: {:?}", other.state.macs.fault);
+        assert!(!other.state.is_moving());
+        // Nothing arrived, and nothing was left behind.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        gateway.frame(0.016);
+        let bots: Vec<types::Bot> = gateway.state.link.as_ref().unwrap().api.get("/v1/agents").unwrap();
+        assert_eq!((bots.len(), tools_there(&gateway).contains("--figs")), had, "the gateway is as it was");
+        // It can go now.
+        other.update(|s, _| s.migrate());
+        wait_for(&mut other, "it moved", 180, |s| s.macs.migrating.is_none() && s.notice.as_deref().is_some_and(|n| n.starts_with("Moved 1 bot and 1 tool to ")));
+        other.state.engine.stop();
+        gateway.state.engine.stop()
     }
 
     #[test]
