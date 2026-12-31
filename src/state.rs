@@ -518,6 +518,10 @@ impl State {
         if error.is::<crate::keep::Missing>() {
             return;
         }
+        // A link that dropped comes back by itself, and everything is read again once it has.
+        if error.is::<crate::api::Unreachable>() {
+            return eprintln!("{error:#}");
+        }
         self.notice = Some(format!("{error:#}"));
     }
 

@@ -51,6 +51,16 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The engine couldn't be reached, or the connection dropped. That passes: the window connects again by itself.
+#[derive(Debug)]
+pub struct Unreachable;
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("The engine didn't answer")
+    }
+}
+
 impl Api {
     pub fn connect(url: &str, secret: &str) -> Result<Self> {
         let agent = ureq::Agent::new_with_config(
@@ -142,26 +152,40 @@ impl Api {
                 _ => bail!("{} is away. This works again once it is back.", kept.name),
             };
         }
-        let mut request = ureq::http::Request::builder().method(method).uri(format!("{}{path}", self.base));
-        if !self.token.is_empty() {
-            request = request.header("Authorization", format!("Bearer {}", self.token));
-        }
-        if !self.version.is_empty() {
-            request = request
-                .header("OpenBot-Protocol-Version", PROTOCOL.to_string())
-                .header("OpenBot-App-Version", &self.version)
-                .header("OpenBot-Capabilities", self.capabilities.join(","));
-        }
-        let mut response = if body.is_empty() && method != "POST" {
-            self.agent.run(request.body(())?)
-        } else {
-            let request = request.header("Content-Type", mime).body(body)?;
-            match patience {
-                Some(_) => self.agent.run(self.agent.configure_request(request).timeout_global(patience).build()),
-                None => self.agent.run(request),
+        let mut body = Some(body);
+        let mut send = || {
+            let mut request = ureq::http::Request::builder().method(method).uri(format!("{}{path}", self.base));
+            if !self.token.is_empty() {
+                request = request.header("Authorization", format!("Bearer {}", self.token));
             }
+            if !self.version.is_empty() {
+                request = request
+                    .header("OpenBot-Protocol-Version", PROTOCOL.to_string())
+                    .header("OpenBot-App-Version", &self.version)
+                    .header("OpenBot-Capabilities", self.capabilities.join(","));
+            }
+            // Only reads are sent twice, and they have no body.
+            let body = body.take().unwrap_or_default();
+            if body.is_empty() && method != "POST" {
+                self.agent.run(request.body(())?)
+            } else {
+                let request = request.header("Content-Type", mime).body(body)?;
+                match patience {
+                    Some(_) => self.agent.run(self.agent.configure_request(request).timeout_global(patience).build()),
+                    None => self.agent.run(request),
+                }
+            }
+        };
+        let mut response = match send() {
+            // A connection that was kept for the next request may have just been closed. Reading
+            // again does no harm, while a change could be made twice, so only reads are tried again.
+            Err(_) if method == "GET" => {
+                std::thread::sleep(Duration::from_millis(300));
+                send()
+            }
+            answer => answer,
         }
-        .context("The engine didn't answer")?;
+        .context(Unreachable)?;
         let status = response.status();
         let bytes = response.body_mut().with_config().limit(64 << 20).read_to_vec()?;
         if !status.is_success() {
