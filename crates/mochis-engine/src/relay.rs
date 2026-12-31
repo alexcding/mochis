@@ -137,7 +137,7 @@ async fn in_group(host: &Host, group: &str, bot: &str, thread: &str, body: Body)
             {
                 host.group_turn_ended(group, bot, &t).await?
             } else if before.is_none() && failed {
-                host.group_turn_failed(group, bot, p.session.last_error.as_deref().unwrap_or("The bot's tool didn't start."))?
+                host.group_turn_failed(group, bot, p.session.last_error.as_deref().unwrap_or("The bot's tool didn't start.")).await?
             }
         }
         Body::ThreadActivityAppended(p) if p.activity.kind.ends_with(".requested") => {

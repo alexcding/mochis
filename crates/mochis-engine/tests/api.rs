@@ -418,6 +418,56 @@ fn a_group_hands_work_between_its_bots() {
 }
 
 #[test]
+#[ignore = "talks to a signed-in claude"]
+fn a_message_sent_while_the_bot_works_survives_a_change() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::start(root.path());
+    let bot = engine.bot("claude", "haiku");
+    let send = |text: &str| engine.post(&format!("/v1/agents/{bot}/messages"), json!({"text": text, "replyToMessageId": null, "attachmentDraftIds": []}));
+    send("Write four short lines about the sea.");
+    engine.until("the bot at work", || engine.page(&bot)["activeTurnId"].as_str().map(drop));
+    send("Now say only the word PLUM.");
+    // What it is told changes while it works, with a message waiting.
+    assert_eq!(engine.ask("PATCH", &format!("/v1/agents/{bot}"), json!({"title": "Poet"})).0, 200);
+    let said = engine.until("both answers", || {
+        let page = engine.page(&bot);
+        let all = page["messages"].as_array().unwrap().clone();
+        let replies = all.iter().filter(|m| m["author"] == "assistant" && m["status"] == "completed").count();
+        (page["activeTurnId"].is_null() && replies >= 2).then_some(all)
+    });
+    println!("{}", words(&said));
+    assert!(words(&said).contains("PLUM"), "the waiting message was answered: {}", words(&said));
+}
+
+#[test]
+#[ignore = "talks to a signed-in claude"]
+fn stopping_a_waiting_group_task_stops_only_it() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::start(root.path());
+    let ada = engine.bot("claude", "haiku");
+    let command = |body: Value| engine.post("/v1/channels/commands", body);
+    command(json!({"type": "save", "channelId": "g", "draft": {"name": "Team", "members": [{"agentId": ada}], "leadAgentId": ada}}));
+    let send = |text: &str| command(json!({"type": "send", "channelId": "g", "text": text, "recipientAgentId": null}));
+    send("Say only the word APPLE.");
+    send("Say only the word PEAR.");
+    let tasks = engine.post("/v1/channels/read", json!({"channelId": "g"}))["tasks"].clone();
+    assert_eq!(tasks.as_array().unwrap().iter().filter(|t| t["state"] == "running").count(), 2, "{tasks}");
+    command(json!({"type": "stop", "channelId": "g", "taskId": tasks[1]["id"]}));
+    let page = engine.until("the first task done", || {
+        let page = engine.post("/v1/channels/read", json!({"channelId": "g"}));
+        page["tasks"].as_array().unwrap().iter().all(|t| t["state"] != "running").then_some(page)
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let page_after = engine.post("/v1/channels/read", json!({"channelId": "g"}));
+    let states: Vec<&str> = page["tasks"].as_array().unwrap().iter().map(|t| t["state"].as_str().unwrap()).collect();
+    let said: Vec<String> = page_after["messages"].as_array().unwrap().iter().filter(|m| m["author"]["id"] == ada).map(|m| m["message"]["text"].as_str().unwrap().to_owned()).collect();
+    println!("{states:?} {said:?}");
+    assert_eq!(states, ["completed", "stopped"]);
+    assert_eq!(said.len(), 1, "only the first was answered: {said:?}");
+    assert!(said[0].contains("APPLE"), "{said:?}");
+}
+
+#[test]
 #[ignore = "talks to a signed-in claude, and starts the Chrome on this Mac"]
 fn a_bot_browses_with_its_own_browser() {
     let root = tempfile::tempdir().unwrap();

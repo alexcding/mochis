@@ -163,6 +163,8 @@ pub struct ProviderInfo {
 enum Request {
     Dispatch { command: ClientThreadCommand, reply: oneshot::Sender<Result<DispatchResult, ChatError>> },
     Import { command: crate::contracts::orchestration::ThreadMessagesImportCommand, reply: oneshot::Sender<Result<DispatchResult, ChatError>> },
+    Refresh { thread_id: ThreadId, reply: oneshot::Sender<()> },
+    Idle { thread_id: ThreadId, reply: oneshot::Sender<bool> },
     Thread { thread_id: ThreadId, reply: oneshot::Sender<Result<Option<OrchestrationThread>>> },
     ThreadSequence { thread_id: ThreadId, reply: oneshot::Sender<Result<u64>> },
     ThreadDetail { thread_id: ThreadId, reply: oneshot::Sender<Result<Option<(OrchestrationThread, u64)>>> },
@@ -266,6 +268,18 @@ impl ChatEngine {
     /// thread's next turn tells its agent what they say, as its own conversation of them is gone.
     pub async fn import_messages(&self, command: crate::contracts::orchestration::ThreadMessagesImportCommand) -> Result<DispatchResult, ChatError> {
         self.ask(|reply| Request::Import { command, reply }).await.map_err(ChatError::Internal)?
+    }
+
+    /// Mochis: the thread's agent is told again what it is told when it starts, before its next turn: its session
+    /// starts again then, resuming the conversation. Unlike `thread.session.stop`, nothing waiting is dropped, and a
+    /// turn under way goes on.
+    pub async fn refresh_session(&self, thread_id: ThreadId) -> Result<()> {
+        self.ask(|reply| Request::Refresh { thread_id, reply }).await
+    }
+
+    /// Mochis: whether the thread has nothing to do: no turn running or starting, and none waiting in its queue.
+    pub async fn is_idle(&self, thread_id: ThreadId) -> Result<bool> {
+        self.ask(|reply| Request::Idle { thread_id, reply }).await
     }
 
     /// The whole thread, or `None` for one never made or deleted.
@@ -608,6 +622,9 @@ pub(super) struct LiveSession {
     /// has told it. Its cursor is not recorded meanwhile, so a session that ends first is followed
     /// by one that starts anew and is told, not by one that resumes the empty conversation.
     pub lacks_history: Option<HistoryLoss>,
+    /// Mochis: what the agent was told when it started has changed. The next turn starts it again, resuming its
+    /// conversation, so that it reads it anew; the turns waiting in the queue stay.
+    pub stale: bool,
 }
 
 /// Synara `ProviderContextLifecycleReason`, those Cascade can tell.
@@ -703,6 +720,19 @@ impl Actor {
             }
             Request::Import { command, reply } => {
                 let _ = reply.send(self.import(command).await);
+            }
+            Request::Idle { thread_id, reply } => {
+                let idle = self.entries.get(&thread_id).is_none_or(|entry| {
+                    let active = entry.thread.as_ref().and_then(|t| t.session.as_ref()).is_some_and(|s| s.active_turn_id.is_some());
+                    entry.queue.is_empty() && entry.reservation.is_none() && !active
+                });
+                let _ = reply.send(idle);
+            }
+            Request::Refresh { thread_id, reply } => {
+                if let Some(live) = self.sessions.get_mut(&thread_id) {
+                    live.stale = true;
+                }
+                let _ = reply.send(());
             }
             Request::Thread { thread_id, reply } => {
                 let answer = match self.entries.get(&thread_id) {

@@ -58,6 +58,9 @@ pub struct Task {
     pub error: String,
     #[serde(skip)]
     pub hops: i64,
+    /// Whether its bot was given it, or it waits for the bot's task before.
+    #[serde(skip)]
+    pub started: bool,
 }
 
 impl Store {
@@ -176,7 +179,7 @@ impl Store {
     }
 
     pub fn add_task(&self, group: &str, bot: &str, instruction: &str, hops: i64) -> Result<Task> {
-        let task = Task { id: new_id(), group: group.into(), bot: bot.into(), instruction: instruction.into(), state: "running".into(), error: String::new(), hops };
+        let task = Task { id: new_id(), group: group.into(), bot: bot.into(), instruction: instruction.into(), state: "running".into(), error: String::new(), hops, started: false };
         self.db().execute(
             "INSERT INTO tasks (id, grp, bot, instruction, state, hops, created_at) VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6)",
             params![task.id, group, bot, instruction, hops, now()],
@@ -186,9 +189,9 @@ impl Store {
 
     pub fn tasks(&self, group: &str) -> Result<Vec<Task>> {
         let db = self.db();
-        let mut all = db.prepare_cached("SELECT id, grp, bot, instruction, state, error, hops FROM tasks WHERE grp = ? ORDER BY created_at, rowid")?;
+        let mut all = db.prepare_cached("SELECT id, grp, bot, instruction, state, error, hops, started FROM tasks WHERE grp = ? ORDER BY created_at, rowid")?;
         let tasks = all
-            .query_map([group], |r| Ok(Task { id: r.get(0)?, group: r.get(1)?, bot: r.get(2)?, instruction: r.get(3)?, state: r.get(4)?, error: r.get(5)?, hops: r.get(6)? }))?
+            .query_map([group], |r| Ok(Task { id: r.get(0)?, group: r.get(1)?, bot: r.get(2)?, instruction: r.get(3)?, state: r.get(4)?, error: r.get(5)?, hops: r.get(6)?, started: r.get(7)? }))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(tasks)
     }
@@ -201,11 +204,17 @@ impl Store {
     /// The tasks of one bot that run, in any group, or one group.
     pub fn running_tasks(&self, bot: &str, group: Option<&str>) -> Result<Vec<Task>> {
         let db = self.db();
-        let mut all = db.prepare_cached("SELECT id, grp, bot, instruction, state, error, hops FROM tasks WHERE bot = ?1 AND state = 'running' AND (?2 IS NULL OR grp = ?2)")?;
+        let mut all = db.prepare_cached("SELECT id, grp, bot, instruction, state, error, hops, started FROM tasks WHERE bot = ?1 AND state = 'running' AND (?2 IS NULL OR grp = ?2) ORDER BY created_at, rowid")?;
         let tasks = all
-            .query_map(params![bot, group], |r| Ok(Task { id: r.get(0)?, group: r.get(1)?, bot: r.get(2)?, instruction: r.get(3)?, state: r.get(4)?, error: r.get(5)?, hops: r.get(6)? }))?
+            .query_map(params![bot, group], |r| Ok(Task { id: r.get(0)?, group: r.get(1)?, bot: r.get(2)?, instruction: r.get(3)?, state: r.get(4)?, error: r.get(5)?, hops: r.get(6)?, started: r.get(7)? }))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(tasks)
+    }
+
+    /// Notes that a task's bot was given it.
+    pub fn start_task(&self, id: &str) -> Result<()> {
+        self.db().execute("UPDATE tasks SET started = 1 WHERE id = ?", [id])?;
+        Ok(())
     }
 
     /// Ends a task. Only one that runs, so that a late end doesn't undo a stop.

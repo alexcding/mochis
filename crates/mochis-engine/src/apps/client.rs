@@ -234,6 +234,8 @@ impl Http {
 
 /// The JSON messages in an event stream.
 fn events(body: &str) -> Vec<Value> {
+    // Lines may end in CR LF, or in CR alone.
+    let body = body.replace("\r\n", "\n").replace('\r', "\n");
     body.split("\n\n")
         .filter_map(|event| {
             let data: Vec<&str> = event.lines().filter_map(|l| l.strip_prefix("data:").map(str::trim_start)).collect();
@@ -250,6 +252,8 @@ mod tests {
     fn a_stream_gives_its_messages() {
         let body = "event: message\ndata: {\"id\":1,\n\ndata: \"result\":{}}\n\nid: 2\ndata: {\"id\":2,\"result\":{\"ok\":true}}\n\n";
         assert_eq!(events(body), vec![json!({"id": 2, "result": {"ok": true}})]);
+        let crlf = "event: message\r\ndata: {\"method\":\"log\"}\r\n\r\ndata: {\"id\":3,\"result\":{}}\r\n\r\n";
+        assert_eq!(events(crlf), vec![json!({"method": "log"}), json!({"id": 3, "result": {}})]);
     }
 
     /// A program that answers MCP over its input and output: here, a few lines of shell.

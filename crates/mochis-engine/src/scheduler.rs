@@ -21,7 +21,9 @@ pub async fn run(host: Host, changed: std::sync::Arc<Notify>) {
                     if let Err(e) = host.start_routine(&routine).await {
                         tracing::warn!("routine {} didn't start: {e}", routine.id)
                     }
-                    host.tell(serde_json::json!({"type": "routines-changed", "agentId": routine.bot}));
+                    // Its owner's list shows when it runs next: a bot's, or a group's.
+                    let owner = routine.group.as_deref().unwrap_or(&routine.bot);
+                    host.tell(serde_json::json!({"type": "routines-changed", "agentId": owner}));
                 }
             }
             Err(e) => tracing::error!("can't read the routines: {e}"),

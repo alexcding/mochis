@@ -41,11 +41,15 @@ impl Host {
         let title: String = from.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
         let talk = |m: &&crate::model::Message| matches!(m.author, "user" | "assistant") && !m.text.trim().is_empty();
         let last = all.iter().rfind(talk).is_some_and(|m| m.id == message);
-        let id = if last {
+        // Only the thread it talks in now can be forked: after a clear or a change of tools, that one is new, and the
+        // message is in one before it.
+        let talking = self.talking(bot)?;
+        let here = self.thread(&talking).await?.is_some_and(|t| t.messages.iter().any(|m| m.id.as_str() == message));
+        let id = if last && here {
             // From the last message: the bot's own conversation goes on, with all it did.
             let id = new_id();
             self.dispatch(json!({
-                "type": "thread.fork.create", "threadId": id, "sourceThreadId": self.talking(bot)?, "projectId": "mochis",
+                "type": "thread.fork.create", "threadId": id, "sourceThreadId": talking, "projectId": "mochis",
                 "title": title, "modelSelection": b.selection(), "runtimeMode": b.access.mode(), "branch": null,
                 "worktreePath": b.workspace_path, "importedMessages": [], "createdAt": now()
             }))

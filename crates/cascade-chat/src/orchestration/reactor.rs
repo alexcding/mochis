@@ -454,7 +454,9 @@ impl Actor {
             let workspace_changed = live.cwd != cwd;
             let options_changed = live.provider_options != provider_options;
             let profile_changed = claude_selection_requires_restart(&live.model_selection, &desired_selection);
-            if !(runtime_changed || provider_changed || workspace_changed || options_changed || profile_changed) {
+            // Mochis: a stale session starts again only between turns; a turn sent meanwhile goes to the one there is.
+            let refresh = live.stale && thread.session.as_ref().is_none_or(|s| s.active_turn_id.is_none());
+            if !(runtime_changed || provider_changed || workspace_changed || options_changed || profile_changed || refresh) {
                 // Both providers switch models in session: the next turn carries the model.
                 let live = self.sessions.get_mut(&thread_id).expect("checked live");
                 live.model_selection = desired_selection.clone();
@@ -535,6 +537,7 @@ impl Actor {
                 model_selection: desired_selection.clone(),
                 provider_options,
                 lacks_history,
+                stale: false,
             },
         );
         // Synara `bindSessionToThread`: a session that is connecting shows as starting.

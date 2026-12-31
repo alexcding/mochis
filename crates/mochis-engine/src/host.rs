@@ -46,14 +46,10 @@ struct Inner {
 struct Live {
     /// The turn each busy bot is in.
     turns: HashMap<String, String>,
-    /// Busy bots whose instructions changed, and who hear of it with their next turn.
-    stale: HashSet<String>,
     /// The apps that signed in.
     sessions: HashSet<String>,
     /// The turns in a bot's threads other than its chat, in groups or on the side: the bot, and the turn, by thread.
     thread_turns: HashMap<String, (String, String)>,
-    /// Those of these threads that are told again when their turn ends.
-    stale_threads: HashSet<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -282,8 +278,12 @@ impl Host {
         }
         let before = self.bot(id)?;
         let switched = change.provider.is_some_and(|p| p != before.provider);
-        if switched && (self.live().turns.contains_key(id) || !self.0.store.running_tasks(id, None)?.is_empty()) {
-            return Err(Error::Busy("The bot is still at work."));
+        if switched {
+            for thread in [self.talking(id)?].into_iter().chain(self.0.store.other_threads(id)?) {
+                if !self.idle(&thread).await? {
+                    return Err(Error::Busy("The bot is still at work."));
+                }
+            }
         }
         self.0.store.change_bot(id, &change)?;
         if switched {
@@ -478,10 +478,11 @@ impl Host {
 
     /// Starts the bot's chat afresh. What was said stays on the page, and what it remembers stays with it.
     pub async fn clear(&self, id: &str) -> Result<()> {
-        if self.live().turns.contains_key(id) {
+        let (bot, old) = (self.bot(id)?, self.talking(id)?);
+        // Stopping its tool would drop what waits for it.
+        if !self.idle(&old).await? {
             return Err(Error::Busy("The bot is still at work."));
         }
-        let (bot, old) = (self.bot(id)?, self.talking(id)?);
         let thread = self.new_thread(&bot).await?;
         self.0.store.add_thread(id, &thread)?;
         self.dispatch(json!({"type": "thread.session.stop", "threadId": old})).await
@@ -612,32 +613,26 @@ impl Host {
         Ok(())
     }
 
-    /// Has a bot read its instructions again. They are given when its tool starts, so that is stopped, once it is
-    /// idle, and the next message starts it where it was.
+    /// Has a bot read its instructions again, in its chat, its groups and its side threads. They are given when its
+    /// tool starts, so each thread's tool starts again before its next turn, where it was. A turn under way, and the
+    /// messages waiting for it, go on.
     pub async fn retell(&self, bot: &str) -> Result<()> {
-        {
-            let mut live = self.live();
-            if live.turns.contains_key(bot) {
-                live.stale.insert(bot.into());
-                return Ok(());
-            }
-        }
-        self.dispatch(json!({"type": "thread.session.stop", "threadId": self.talking(bot)?})).await?;
-        // Its groups and side threads too: each starts again with what it is told now, after its turn if it has one.
-        for thread in self.0.store.other_threads(bot)? {
-            let busy = {
-                let mut live = self.live();
-                let busy = live.thread_turns.contains_key(&thread);
-                if busy {
-                    live.stale_threads.insert(thread.clone());
-                }
-                busy
-            };
-            if !busy {
-                self.dispatch(json!({"type": "thread.session.stop", "threadId": thread})).await.ok();
-            }
+        let mut threads = vec![self.talking(bot)?];
+        threads.extend(self.0.store.other_threads(bot)?);
+        for thread in threads {
+            self.refresh(&thread).await?
         }
         Ok(())
+    }
+
+    /// Has a thread's tool start again before its next turn, to read what it is told anew.
+    pub(crate) async fn refresh(&self, thread: &str) -> Result<()> {
+        Ok(self.0.chat.refresh_session(ThreadId::new(thread)).await?)
+    }
+
+    /// Whether a thread has nothing to do: no turn under way or starting, and no message waiting.
+    pub(crate) async fn idle(&self, thread: &str) -> Result<bool> {
+        Ok(self.0.chat.is_idle(ThreadId::new(thread)).await?)
     }
 
     pub async fn models(&self) -> Value {
@@ -648,9 +643,7 @@ impl Host {
 
     /// Notes a bot's turn in a group, and gives back the one before.
     pub(crate) fn forget_thread_turn(&self, thread: &str) {
-        let mut live = self.live();
-        live.thread_turns.remove(thread);
-        live.stale_threads.remove(thread);
+        self.live().thread_turns.remove(thread);
     }
 
     pub(crate) fn set_thread_turn(&self, thread: &str, bot: &str, turn: Option<String>) -> Option<String> {
@@ -659,10 +652,6 @@ impl Host {
             Some(turn) => live.thread_turns.insert(thread.into(), (bot.into(), turn)),
             None => live.thread_turns.remove(thread),
         };
-        if before.is_some() && !live.thread_turns.contains_key(thread) && live.stale_threads.remove(thread) {
-            let (host, thread) = (self.clone(), thread.to_owned());
-            tokio::spawn(async move { host.dispatch(json!({"type": "thread.session.stop", "threadId": thread})).await.ok() });
-        }
         before.map(|(_, turn)| turn)
     }
 
@@ -680,8 +669,7 @@ impl Host {
             self.0.store.set_preview(bot, &line)?;
             self.tell_bots()?
         }
-        let stale = self.live().stale.remove(bot);
-        if stale { self.retell(bot).await } else { Ok(()) }
+        Ok(())
     }
 }
 

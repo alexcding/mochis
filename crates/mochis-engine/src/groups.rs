@@ -39,15 +39,28 @@ impl Host {
                 self.dispatch(json!({"type": "thread.delete", "threadId": thread})).await.inspect_err(|e| tracing::warn!("{bot}'s part in a group stayed: {e}")).ok();
             }
         }
+        // Those who stay are told the group as it is now: its rules, and who is in it.
+        for bot in &group.members {
+            if let Some(thread) = self.store().member_thread(id, bot)? {
+                self.refresh(&thread).await?
+            }
+        }
         self.groups_changed(id);
         Ok(group)
     }
 
+    /// Ends a group, and each bot's part in it, with what it does and what waits for it there.
     pub async fn remove_group(&self, id: &str) -> Result<()> {
-        for task in self.store().tasks(id)?.into_iter().filter(|t| t.state == "running") {
-            self.stop_task(&task).await.ok();
+        let group = self.store().group(id)?;
+        let mut threads = vec![];
+        for bot in &group.members {
+            threads.extend(self.store().member_thread(id, bot)?);
         }
         self.store().remove_group(id)?;
+        for thread in threads {
+            self.forget_thread_turn(&thread);
+            self.dispatch(json!({"type": "thread.delete", "threadId": thread})).await.inspect_err(|e| tracing::warn!("a part in a removed group stayed: {e}")).ok();
+        }
         self.groups_changed(id);
         Ok(())
     }
@@ -101,33 +114,53 @@ impl Host {
         self.give(&group, &bot, text.trim(), 0).await
     }
 
-    /// Gives a bot a task in a group, with what it hasn't heard yet.
+    /// Gives a bot a task in a group. A bot does one at a time there: one given while it works on another waits
+    /// for it, so that each turn is the task's own, and stopping one stops only it.
     async fn give(&self, group: &Group, bot: &str, instruction: &str, hops: i64) -> Result<()> {
-        let task = self.store().add_task(&group.id, bot, instruction, hops)?;
-        let thread = match self.store().member_thread(&group.id, bot)? {
-            Some(thread) => thread,
-            None => {
-                let thread = self.open_thread(&self.bot(bot)?, &group.name).await?;
-                self.store().set_member_thread(&group.id, bot, &thread)?;
-                thread
-            }
-        };
-        let names = self.names()?;
-        let heard: Vec<String> = self.store().untold(&group.id, bot)?.iter().map(|s| format!("{}: {}", names.of(&s.bot), s.text)).collect();
-        let text = if heard.is_empty() { instruction.to_owned() } else { heard.join("\n") };
-        let start = self.start_turn(&thread, &self.bot(bot)?, &text, &crate::model::new_id()).await;
-        if let Err(e) = start {
+        self.store().add_task(&group.id, bot, instruction, hops)?;
+        self.groups_changed(&group.id);
+        self.next_task(&group.id, bot).await
+    }
+
+    /// Gives the bot the first task that waits for it in the group, if it has none under way.
+    async fn next_task(&self, group: &str, bot: &str) -> Result<()> {
+        let tasks = self.store().running_tasks(bot, Some(group))?;
+        if tasks.iter().any(|t| t.started) {
+            return Ok(());
+        }
+        let Some(task) = tasks.into_iter().next() else { return Ok(()) };
+        self.store().start_task(&task.id)?;
+        let given = async {
+            let thread = match self.store().member_thread(group, bot)? {
+                Some(thread) => thread,
+                None => {
+                    let thread = self.open_thread(&self.bot(bot)?, &self.store().group(group)?.name).await?;
+                    self.store().set_member_thread(group, bot, &thread)?;
+                    thread
+                }
+            };
+            // What it hasn't heard yet, which has what it is asked.
+            let names = self.names()?;
+            let heard: Vec<String> = self.store().untold(group, bot)?.iter().map(|s| format!("{}: {}", names.of(&s.bot), s.text)).collect();
+            let text = if heard.is_empty() { task.instruction.clone() } else { heard.join("\n") };
+            self.start_turn(&thread, &self.bot(bot)?, &text, &crate::model::new_id()).await
+        }
+        .await;
+        if let Err(e) = given {
             self.store().end_task(&task.id, "failed", &e.to_string())?;
-            self.groups_changed(&group.id);
+            self.groups_changed(group);
             return Err(e);
         }
-        self.groups_changed(&group.id);
+        self.groups_changed(group);
         Ok(())
     }
 
+    /// Stops a task: one that waits is never given, and one under way is broken off.
     async fn stop_task(&self, task: &Task) -> Result<()> {
         self.store().end_task(&task.id, "stopped", "")?;
-        if let Some(thread) = self.store().member_thread(&task.group, &task.bot)? {
+        if task.started
+            && let Some(thread) = self.store().member_thread(&task.group, &task.bot)?
+        {
             self.interrupt(&thread).await?;
         }
         Ok(())
@@ -144,7 +177,10 @@ impl Host {
 
     /// A bot's turn in a group ended: what it said is posted, and whoever it named gets a task.
     pub(crate) async fn group_turn_ended(&self, group: &str, bot: &str, thread: &OrchestrationThread) -> Result<()> {
-        let Some(task) = self.store().tasks(group)?.into_iter().find(|t| t.bot == bot && t.state == "running") else { return Ok(()) };
+        // The task this turn was for. One stopped meanwhile has nothing to post: the bot goes on to the next.
+        let Some(task) = self.store().running_tasks(bot, Some(group))?.into_iter().find(|t| t.started) else {
+            return Box::pin(self.next_task(group, bot)).await;
+        };
         let turn = thread.latest_turn.as_ref().map(|t| t.turn_id.clone());
         let said: Vec<&str> = thread
             .messages
@@ -155,7 +191,7 @@ impl Host {
         let failed = thread.latest_turn.as_ref().is_some_and(|t| t.state == cascade_chat::contracts::orchestration::OrchestrationLatestTurnState::Error);
         let ended = if failed { self.store().end_task(&task.id, "failed", "The bot's tool stopped.")? } else { self.store().end_task(&task.id, "completed", "")? };
         if !ended {
-            return Ok(());
+            return Box::pin(self.next_task(group, bot)).await;
         }
         let group_now = self.store().group(group)?;
         let mut posted = vec![];
@@ -163,25 +199,24 @@ impl Host {
             posted.push(self.store().say(group, bot, text, &task.id)?);
         }
         self.groups_changed(group);
-        if task.hops >= HOPS {
-            return Ok(());
-        }
-        let names = self.names()?;
-        for (other, line) in named(&posted, &group_now, &names) {
-            if other != bot {
-                Box::pin(self.give(&group_now, &other, &line, task.hops + 1)).await?;
+        if task.hops < HOPS {
+            let names = self.names()?;
+            for (other, line) in named(&posted, &group_now, &names) {
+                if other != bot {
+                    Box::pin(self.give(&group_now, &other, &line, task.hops + 1)).await?;
+                }
             }
         }
-        Ok(())
+        Box::pin(self.next_task(group, bot)).await
     }
 
     /// A bot's thread in a group couldn't start a turn: its task ends, as no turn will end it.
-    pub(crate) fn group_turn_failed(&self, group: &str, bot: &str, why: &str) -> Result<()> {
-        for task in self.store().running_tasks(bot, Some(group))? {
+    pub(crate) async fn group_turn_failed(&self, group: &str, bot: &str, why: &str) -> Result<()> {
+        for task in self.store().running_tasks(bot, Some(group))?.into_iter().filter(|t| t.started) {
             self.store().end_task(&task.id, "failed", why)?;
         }
         self.groups_changed(group);
-        Ok(())
+        Box::pin(self.next_task(group, bot)).await
     }
 
     pub(crate) async fn group_waiting(&self, bot: &str, thread: &OrchestrationThread, a: &cascade_chat::contracts::orchestration::OrchestrationThreadActivity) {
@@ -221,7 +256,10 @@ fn named(posted: &[Said], group: &Group, names: &Names) -> Vec<(String, String)>
         let fits = group.members.iter().filter_map(|m| {
             let name = names.of(m);
             let after = rest.get(..name.len()).filter(|start| start.eq_ignore_ascii_case(&name)).map(|_| &rest[name.len()..])?;
-            (!after.starts_with(char::is_alphanumeric)).then_some((m.clone(), name.len()))
+            // "@Al" isn't "@Alice": a Latin name ends where letters do. Chinese and Japanese have no spaces, so a name
+            // there is the longest that fits.
+            let word = name.ends_with(|c: char| c.is_ascii_alphanumeric()) && after.starts_with(|c: char| c.is_ascii_alphanumeric());
+            (!word).then_some((m.clone(), name.len()))
         });
         if let Some((bot, _)) = fits.max_by_key(|(_, len)| *len)
             && !found.iter().any(|(b, _)| *b == bot)
@@ -265,5 +303,8 @@ mod tests {
         let names = Names(vec![("a".into(), "Al".into()), ("b".into(), "Alice".into()), ("c".into(), "Bo".into())]);
         let found = named(&[said("Sure.\n@alice please check the list.\nThanks @Bo"), said("@Bob isn't here\n@Al, and you?")], &group, &names);
         assert_eq!(found, [("b".to_owned(), "@alice please check the list.".to_owned()), ("a".to_owned(), "@Al, and you?".to_owned())]);
+        let names = Names(vec![("a".into(), "小明".into()), ("b".into(), "小明明".into()), ("c".into(), "Bo".into())]);
+        let found = named(&[said("@小明请检查清单\n@小明明看一下")], &group, &names);
+        assert_eq!(found, [("a".to_owned(), "@小明请检查清单".to_owned()), ("b".to_owned(), "@小明明看一下".to_owned())]);
     }
 }

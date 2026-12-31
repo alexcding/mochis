@@ -17,7 +17,9 @@ const LOOK: &str = r#"(() => {
     n += 1; el.setAttribute('data-mochis', String(n));
     const kind = el.getAttribute('role') || el.tagName.toLowerCase() + (el.type && el.tagName === 'INPUT' ? ':' + el.type : '');
     // What is typed into a password, a one-time code or a card is never read: it would go to the model.
-    const secret = el.type === 'password' || /password|one-time-code|cc-/.test(el.autocomplete || '');
+    const named = [el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ');
+    const secret = el.type === 'password' || /password|one-time-code|cc-/.test(el.autocomplete || '')
+      || /card|cc-?num|cvc|cvv|csc|security.?code|expir|\b(otp|pin|ssn)\b/i.test(named);
     const value = secret ? (el.value ? '(filled in)' : '') : el.value;
     const words = (el.innerText || value || el.getAttribute('aria-label') || el.placeholder || el.title || el.alt || '').trim().replace(/\s+/g, ' ').slice(0, 80);
     lines.push(`[${n}] ${kind} ${JSON.stringify(words)}`);
@@ -202,9 +204,11 @@ mod tests {
         settle(&conn, &session).await;
         // Chrome won't load a data: page with a password in it, so it comes after.
         eval(&conn, &session, "document.body.insertAdjacentHTML('afterbegin', '<input type=password>'); document.querySelector('[type=password]').value = 'hunter2'").await.unwrap();
+        eval(&conn, &session, "document.body.insertAdjacentHTML('beforeend', '<input name=cardnumber>'); document.querySelector('[name=cardnumber]').value = '4242 4242'").await.unwrap();
         Browser::detach(&conn, &session).await;
         let seen = run(&browser, "bot", "browser_look", &json!({})).await.unwrap();
         assert!(seen.contains("[1] input:password \"(filled in)\"") && !seen.contains("hunter2"), "a password stays out: {seen}");
+        assert!(seen.contains("input:text \"(filled in)\"") && !seen.contains("4242"), "so does a card's number: {seen}");
         assert!(seen.contains("[2] input:text \"Name\"") && seen.contains("[3] button \"Greet\""), "{seen}");
         run(&browser, "bot", "browser_type", &json!({"ref": 2, "text": "Ada"})).await.unwrap();
         let after = run(&browser, "bot", "browser_click", &json!({"ref": 3})).await.unwrap();

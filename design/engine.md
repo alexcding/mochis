@@ -45,7 +45,12 @@ and talks to over loopback, with the same API. To try it: `cargo build -p mochis
 - **One browser for all bots**, with a profile of its own, so a bot stays signed in and the user's own Chrome is left
   alone. It starts with the first page and stops with the last.
 - **A group is threads of its own.** Each bot is told what the others said since it last spoke; a line that starts
-  with another bot's name hands it a task, at most four times in a row.
+  with another bot's name hands it a task, at most four times in a row. A bot does one task at a time in a group, and
+  the others wait in the engine, so that each turn is its task's own and stopping one stops only it.
+- **What a bot is told changes without losing anything.** A change to its name, memories, shared instructions, apps or
+  group marks its threads' sessions stale; each starts again before its next turn, and the messages waiting stay.
+- **What can't be shown whole can't be allowed by a rule.** An approval too long to show goes to the app without a
+  command, so only the user can answer it.
 - **Written from what the engine has to do**, never from OpenBot's code or prompts, whose license doesn't allow it here.
   Parts ported from Alma (MIT) say so where they are.
 

@@ -25,6 +25,8 @@ pub struct Apps {
     store: Arc<Store>,
     pub http: reqwest::Client,
     live: Mutex<HashMap<String, Arc<Live>>>,
+    /// Apps that couldn't be reached lately, by id: they are tried again after a while, not by each bot that starts.
+    failed: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// The sign-ins under way, and how the last one of each app ended, by the app's address.
     pub sign_ins: std::sync::Mutex<HashMap<String, SignIn>>,
 }
@@ -37,16 +39,60 @@ pub struct SignIn {
     pub result: Option<Value>,
 }
 
-/// A tool's name as the bots see it: the app's, then the tool's.
-fn exposed(app: &str, tool: &str) -> String {
-    let clean = |s: &str, most: usize| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '_' }).take(most).collect::<String>();
-    format!("{}_{}", clean(app, 16).trim_matches('_'), clean(tool, 40))
+/// The longest name of a tool the bots see. Claude puts `mcp__mochis__` in front, and model APIs take 64 characters.
+const LONGEST: usize = 50;
+/// How long an app that couldn't be reached is left alone, and how long one is waited for.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn clean(s: &str, most: usize) -> String {
+    let cleaned: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '_' }).take(most).collect();
+    cleaned.trim_matches('_').to_owned()
+}
+
+/// Each app's prefix for its tools: its name, made plain. One whose name leaves nothing, or the same as one before
+/// it, gets its id's start too, so that each is its own.
+fn prefixes(configs: &[Value]) -> Vec<String> {
+    let mut all: Vec<String> = vec![];
+    for c in configs {
+        let name = clean(c["name"].as_str().unwrap_or_default(), 16);
+        let id: String = c["id"].as_str().unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).take(6).collect::<String>().to_lowercase();
+        let own = if name.is_empty() { format!("app_{id}") } else if all.contains(&name) { format!("{name}_{id}") } else { name };
+        all.push(own)
+    }
+    all
+}
+
+/// A tool's name as the bots see it: its app's prefix, then the tool's own, cut to fit with a mark of the whole.
+fn exposed(prefix: &str, tool: &str) -> String {
+    let whole = format!("{prefix}_{}", clean(tool, 200));
+    if whole.len() <= LONGEST {
+        return whole;
+    }
+    let mark = format!("{:08x}", whole.bytes().fold(0x811c9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x01000193)));
+    format!("{}_{mark}", &whole[..LONGEST - mark.len() - 1])
+}
+
+/// The tools of the apps that were reached, as the bots see them.
+fn named_tools(configs: &[Value], found: &[(usize, Arc<Live>)]) -> Vec<Value> {
+    let prefixes = prefixes(configs);
+    let mut all = vec![];
+    for (at, live) in found {
+        let name = configs[*at]["name"].as_str().unwrap_or("app");
+        all.extend(live.tools.iter().map(|t| {
+            let mut t = t.clone();
+            t["name"] = json!(exposed(&prefixes[*at], t["name"].as_str().unwrap_or_default()));
+            t["description"] = json!(format!("{name}: {}", t["description"].as_str().unwrap_or_default()));
+            t
+        }))
+    }
+    all
 }
 
 impl Apps {
     pub fn new(store: Arc<Store>) -> Self {
         let http = reqwest::Client::builder().user_agent("Mochis").timeout(std::time::Duration::from_secs(150)).build().unwrap_or_default();
-        Self { store, http, live: Mutex::default(), sign_ins: Default::default() }
+        Self { store, http, live: Mutex::default(), failed: Default::default(), sign_ins: Default::default() }
     }
 
     pub fn list(&self) -> Result<Vec<Value>> {
@@ -144,30 +190,49 @@ impl Apps {
         Ok(live)
     }
 
-    /// Every app's tools, as the bots see them. An app that can't be reached is left out.
-    pub async fn tools(&self) -> Vec<Value> {
-        let mut all = vec![];
-        for config in self.used() {
-            let name = config["name"].as_str().unwrap_or("app");
-            match self.connected(&config).await {
-                Ok(live) => all.extend(live.tools.iter().map(|t| {
-                    let mut t = t.clone();
-                    t["name"] = json!(exposed(name, t["name"].as_str().unwrap_or_default()));
-                    t["description"] = json!(format!("{name}: {}", t["description"].as_str().unwrap_or_default()));
-                    t
-                })),
-                Err(e) => tracing::info!("the app {name} isn't there: {e:#}"),
+    /// Every app's tools, as the bots see them. The apps are reached at once, each for a short while, and one
+    /// that can't be is left out, and not tried again for a while: a bot's tools don't wait on it.
+    pub async fn tools(self: &Arc<Self>) -> Vec<Value> {
+        let configs = self.used();
+        let mut reaching = tokio::task::JoinSet::new();
+        for (at, config) in configs.iter().cloned().enumerate() {
+            let id = config["id"].as_str().unwrap_or_default().to_owned();
+            if self.failed.lock().unwrap().get(&id).is_some_and(|when| when.elapsed() < RETRY) {
+                continue;
+            }
+            let apps = self.clone();
+            reaching.spawn(async move {
+                let found = tokio::time::timeout(WAIT, apps.connected(&config)).await.map_err(|_| anyhow::anyhow!("it didn't answer in time")).flatten();
+                if found.is_err() {
+                    apps.failed.lock().unwrap().insert(id, std::time::Instant::now());
+                }
+                (at, found)
+            });
+        }
+        let mut found: Vec<(usize, Arc<Live>)> = vec![];
+        while let Some(done) = reaching.join_next().await {
+            let Ok((at, done)) = done else { continue };
+            match done {
+                Ok(live) => found.push((at, live)),
+                Err(e) => tracing::info!("the app {} isn't there: {e:#}", configs[at]["name"].as_str().unwrap_or("app")),
             }
         }
-        all
+        found.sort_by_key(|(at, _)| *at);
+        named_tools(&configs, &found)
     }
 
-    /// Passes a bot's call on to its app. None when no app has this tool.
+    /// Passes a bot's call on to its app. None when no app has this tool. Only the app whose prefix the tool
+    /// carries is reached.
     pub async fn call(&self, tool: &str, arguments: &Value) -> Option<anyhow::Result<Value>> {
-        for config in self.used() {
-            let (name, id) = (config["name"].as_str().unwrap_or("app"), config["id"].as_str().unwrap_or_default());
-            let Ok(mut live) = self.connected(&config).await else { continue };
-            let Some(theirs) = live.tools.iter().filter_map(|t| t["name"].as_str()).find(|t| exposed(name, t) == tool).map(str::to_owned) else { continue };
+        let configs = self.used();
+        let prefixes = prefixes(&configs);
+        // The longest that fits, as one app's prefix can start another's.
+        let at = (0..configs.len()).filter(|at| tool.strip_prefix(prefixes[*at].as_str()).is_some_and(|rest| rest.starts_with('_'))).max_by_key(|at| prefixes[*at].len())?;
+        let config = configs[at].clone();
+        {
+            let id = config["id"].as_str().unwrap_or_default();
+            let Ok(mut live) = self.connected(&config).await else { return None };
+            let theirs = live.tools.iter().filter_map(|t| t["name"].as_str()).find(|t| exposed(&prefixes[at], t) == tool).map(str::to_owned)?;
             let call = json!({"name": theirs, "arguments": arguments});
             let mut called = live.client.call("tools/call", call.clone()).await;
             // A sign-in that ran out, or a session the app forgot, turned the call down before it did anything: on a
@@ -186,9 +251,8 @@ impl Apps {
             if called.as_ref().is_err_and(|e| !e.is::<Failed>()) {
                 self.forget(id).await;
             }
-            return Some(called);
+            Some(called)
         }
-        None
     }
 
     pub async fn stop(&self) {
@@ -204,8 +268,12 @@ mod tests {
 
     #[test]
     fn tool_names_say_their_app() {
-        assert_eq!(exposed("Notion", "search"), "notion_search");
-        assert_eq!(exposed("My Pears!", "count.all"), "my_pears_count_all");
+        let named = |names: &[&str]| prefixes(&names.iter().enumerate().map(|(at, n)| json!({"name": n, "id": format!("id{at}xyz")})).collect::<Vec<_>>());
+        assert_eq!(named(&["Notion", "My Pears!"]), ["notion", "my_pears"]);
+        assert_eq!(named(&["日历", "邮件", "Mail", "Mail"]), ["app_id0xyz", "app_id1xyz", "mail", "mail_id3xyz"], "each is its own");
+        assert_eq!(exposed("notion", "count.all"), "notion_count_all");
+        let long = exposed("my_pears_and_mor", &"a".repeat(80));
+        assert!(long.len() <= LONGEST && long != exposed("my_pears_and_mor", &"a".repeat(81)), "{long}");
     }
 
     #[tokio::test]
@@ -221,7 +289,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_that_ended_starts_again_and_one_turned_off_is_left_out() {
-        let apps = Apps::new(Arc::new(Store::in_memory().unwrap()));
+        let apps = Arc::new(Apps::new(Arc::new(Store::in_memory().unwrap())));
         let script = r#"while read -r line; do
             id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
             case "$line" in
@@ -240,6 +308,28 @@ mod tests {
         apps.save(off).await.unwrap();
         assert!(apps.tools().await.is_empty());
         assert!(apps.call("once_once", &json!({})).await.is_none());
+        apps.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_app_that_never_answers_holds_up_nothing_for_long() {
+        let apps = Arc::new(Apps::new(Arc::new(Store::in_memory().unwrap())));
+        let answers = r#"while read -r line; do
+            id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+            case "$line" in
+              *initialize*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}\n' "$id" ;;
+              *tools/list*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"look","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+            esac
+          done"#;
+        apps.save(json!({"name": "Mute", "command": "/bin/sleep", "args": ["100"], "url": ""})).await.unwrap();
+        apps.save(json!({"name": "Eyes", "command": "/bin/sh", "args": ["-c", answers], "url": ""})).await.unwrap();
+        let start = std::time::Instant::now();
+        let names: Vec<Value> = apps.tools().await.into_iter().map(|t| t["name"].clone()).collect();
+        assert_eq!(names, [json!("eyes_look")]);
+        assert!(start.elapsed() < WAIT + std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+        let again = std::time::Instant::now();
+        apps.tools().await;
+        assert!(again.elapsed() < std::time::Duration::from_secs(1), "the one that didn't answer is left alone a while");
         apps.stop().await;
     }
 

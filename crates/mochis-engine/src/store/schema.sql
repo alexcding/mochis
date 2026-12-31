@@ -106,7 +106,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     error TEXT NOT NULL DEFAULT '',
     -- How many bots handed it on before this one, so that they can't do so forever.
     hops INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    -- Whether its bot was given it. A bot has one at a time in a group, and the others wait their turn here.
+    started INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 -- Side threads: a talk that starts from one of a bot's messages, knows the chat up to there, and leaves it alone.

@@ -35,10 +35,13 @@ pub fn waiting(bot: &str, thread: &Thread, a: &Activity) -> Option<Waiting> {
         "approval.requested" => {
             let (what, detail) = (field(a, "requestKind").unwrap_or("command"), field(a, "detail").unwrap_or(&a.summary));
             // Claude's comes with its tool's name in front, which the user's rules for commands know nothing of.
-            let command = if what == "command" { detail.strip_prefix("Bash: ").unwrap_or(detail) } else { "" };
-            let reason = if what == "command" { "" } else { detail };
+            // What was too long to show whole can't be checked against the user's rules: it goes without a
+            // command, which no rule allows, and the user reads its start.
+            let cut = a.payload.get("truncated") == Some(&json!(true));
+            let command = if what == "command" && !cut { detail.strip_prefix("Bash: ").unwrap_or(detail) } else { "" };
+            let reason = if what == "command" && !cut { "" } else { detail };
             let cwd = thread.worktree_path.as_deref().unwrap_or_default();
-            let changes = if what == "file-change" { changed_path(detail) } else { String::new() };
+            let changes = if what == "file-change" && !cut { changed_path(detail) } else { String::new() };
             (Kind::Approval, json!({"requestId": request, "agentId": bot, "kind": what, "command": command, "reason": reason, "cwd": cwd, "grantRoot": changes}))
         }
         "user-input.requested" => (Kind::Question, json!({"requestId": request, "agentId": bot, "questions": a.payload["questions"]})),
@@ -223,6 +226,9 @@ mod tests {
         assert_eq!((open[0].kind, open[0].generation.as_deref()), (Kind::Approval, Some("g")));
         assert_eq!((&open[0].shown["command"], &open[0].shown["cwd"]), (&json!("rm x"), &json!("/bots/a")));
         assert!(all_waiting("a", &thread(None, "interrupted", json!([]), ask.clone())).is_empty());
+        let long = json!([happened("e2", "approval.requested", "approval", 2, json!({"requestId": "s", "requestKind": "command", "detail": "Bash: git log xxx", "truncated": true}))]);
+        let cut = &all_waiting("a", &thread(Some("1"), "running", json!([]), long))[0].shown;
+        assert_eq!((&cut["command"], &cut["reason"]), (&json!(""), &json!("Bash: git log xxx")), "no rule can allow what wasn't seen whole");
         assert!(all_waiting("a", &thread(Some("2"), "running", json!([]), ask)).is_empty());
     }
 

@@ -20,7 +20,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 /// Raised with each change of the tables, together with what brings an older file up to it.
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 pub struct Store(Mutex<Connection>);
 
@@ -54,6 +54,11 @@ impl Store {
                  CREATE INDEX IF NOT EXISTS routines_due ON routines (next_run_at) WHERE active = 1; COMMIT;"
             ))?;
         }
+        // Version 2 gave each task to its bot at once.
+        let waits: bool = db.query_row("SELECT count(*) FROM pragma_table_info('tasks') WHERE name = 'started'", [], |r| r.get::<_, i64>(0))? > 0;
+        if !waits {
+            db.execute_batch("ALTER TABLE tasks ADD COLUMN started INTEGER NOT NULL DEFAULT 1")?;
+        }
         db.pragma_update(None, "user_version", VERSION)?;
         Ok(Self(Mutex::new(db)))
     }
@@ -77,6 +82,24 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tasks_from_version_2_count_as_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bots.db");
+        {
+            let db = rusqlite::Connection::open(&file).unwrap();
+            db.execute_batch(
+                "CREATE TABLE tasks (id TEXT PRIMARY KEY, grp TEXT NOT NULL, bot TEXT NOT NULL, instruction TEXT NOT NULL,
+                 state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', hops INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL) STRICT;
+                 INSERT INTO tasks VALUES ('t', 'g', 'b', 'Plan', 'completed', '', 0, '2026'); PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let store = super::Store::open(&file).unwrap();
+        let started: bool = store.db().query_row("SELECT started FROM tasks WHERE id = 't'", [], |r| r.get(0)).unwrap();
+        assert!(started);
+    }
+
     #[test]
     fn routines_from_version_1_stay() {
         let dir = tempfile::tempdir().unwrap();
