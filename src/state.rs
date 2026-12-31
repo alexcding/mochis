@@ -137,13 +137,9 @@ pub struct RuleForm {
     pub words: TextEdit,
 }
 
-/// The sidebar's usual width, its smallest with names, and its width with only faces.
+/// The sidebar's usual width, and the narrowest it goes, which still has room for names.
 const SIDEBAR: f32 = 280.0;
 const NAMES: f32 = 240.0;
-const COMPACT: f32 = 88.0;
-/// Where an edge that is dragged turns names into faces, and faces into names.
-const CLOSES: f32 = 222.0;
-const OPENS: f32 = 146.0;
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -319,9 +315,6 @@ pub struct State {
     /// The user pressed it once already, and was told that a bot is at work.
     pub update_sure: bool,
     pub sidebar: PaneState,
-    /// Whether it showed only faces before its edge was dragged, and how wide it is with names.
-    pub narrow: bool,
-    pub names: f32,
     pub inspector: PaneState,
     #[cfg(test)]
     pub sent: Vec<(String, String, Value)>,
@@ -437,9 +430,7 @@ impl State {
             notice: None,
             update_ready: None,
             update_sure: false,
-            sidebar: PaneState::new(SIDEBAR).range(COMPACT, 400.0).auto_collapse(false),
-            narrow: false,
-            names: SIDEBAR,
+            sidebar: PaneState::new(SIDEBAR).range(NAMES, 400.0).auto_collapse(false),
             inspector: PaneState::new(320.0).range(280.0, 900.0).collapsed(),
             #[cfg(test)]
             sent: vec![],
@@ -560,7 +551,7 @@ impl State {
         (self.app, self.launch, self.log, self.faces) = (old.app, old.launch, old.log, old.faces);
         (self.prefs, self.prefs_file, self.user) = (old.prefs, old.prefs_file, old.user);
         (self.phones, self.backup, self.macs, self.computer) = (old.phones, old.backup, old.macs, old.computer);
-        (self.sidebar, self.narrow, self.names, self.inspector) = (old.sidebar, old.narrow, old.names, old.inspector);
+        (self.sidebar, self.inspector) = (old.sidebar, old.inspector);
         (self.quick_key, self.permission, self.settings, self.update_ready) = (old.quick_key, old.permission, old.settings, old.update_ready);
         let server = self.macs.server.as_ref().map(|s| s.saved()).unwrap_or_default();
         (self.macs.on, self.macs.macs, self.macs.gateway) = (false, server.macs, server.gateway);
@@ -1293,46 +1284,10 @@ impl State {
         all
     }
 
-    pub fn is_compact(&self) -> bool {
-        self.sidebar.width() <= if self.narrow { OPENS } else { CLOSES }
-    }
-
-    /// The sidebar as it shows. It goes with the pointer while its edge is dragged, and then has
-    /// room for names or is as narrow as the faces.
+    /// The sidebar as it shows: it goes with the pointer while its edge is dragged, and no
+    /// narrower than names need.
     pub fn side(&self) -> PaneState {
-        let mut side = self.sidebar;
-        if !side.is_resizing() {
-            side.set_width(if self.is_compact() { COMPACT } else { side.width().max(NAMES) })
-        }
-        side
-    }
-
-    /// Keeps the width the edge was let go at.
-    pub fn settle_side(&mut self) {
-        if self.sidebar.is_resizing() {
-            return;
-        }
-        (self.narrow, self.sidebar) = (self.is_compact(), self.side());
-        if !self.narrow {
-            self.names = self.sidebar.width()
-        }
-    }
-
-    /// The width was changed with a key, which goes past the widths it can't have.
-    pub fn step_side(&mut self, width: f32) {
-        if !self.sidebar.is_resizing() {
-            self.sidebar.set_width(match self.narrow {
-                true if width > COMPACT => width.max(NAMES),
-                false if width < NAMES => COMPACT,
-                _ => width,
-            });
-            self.settle_side()
-        }
-    }
-    pub fn toggle_compact(&mut self) {
-        self.sidebar.set_open(true);
-        self.sidebar.set_width(if self.is_compact() { self.names } else { COMPACT });
-        self.settle_side()
+        self.sidebar
     }
 
     /// Gives every bot here a Mochis id, once. Only the gateway does, as the other Macs show its bots.
@@ -2266,36 +2221,12 @@ mod tests {
     }
 
     #[test]
-    fn a_dragged_sidebar_shows_names_or_only_faces() {
+    fn the_sidebar_is_never_narrower_than_names_need() {
         let mut s = sample();
-        let mut let_go = |from: f32, at: f32| {
-            (s.narrow, s.sidebar) = (from == 88.0, s.sidebar);
+        for (at, shown) in [(300.0, 300.0), (240.0, 240.0), (180.0, 240.0), (60.0, 240.0), (900.0, 400.0)] {
             s.sidebar.set_width(at);
-            s.settle_side();
-            assert_eq!(s.is_compact(), s.side().width() == 88.0);
-            s.side().width()
-        };
-        for (from, at, shown) in [
-            (280.0, 300.0, 300.0),
-            (280.0, 230.0, 240.0),
-            (280.0, 222.0, 88.0),
-            (88.0, 140.0, 88.0),
-            (88.0, 150.0, 240.0),
-            (88.0, 320.0, 320.0),
-        ] {
-            assert_eq!(let_go(from, at), shown, "{from} to {at}")
+            assert_eq!(s.side().width(), shown, "{at}")
         }
-        // It opens as wide as it was.
-        s.toggle_compact();
-        assert_eq!(s.side().width(), 88.0);
-        s.toggle_compact();
-        assert_eq!(s.side().width(), 320.0);
-        s.step_side(304.0);
-        assert_eq!(s.side().width(), 304.0);
-        s.step_side(230.0);
-        assert_eq!(s.side().width(), 88.0);
-        s.step_side(104.0);
-        assert_eq!(s.side().width(), 240.0);
     }
 
     #[test]

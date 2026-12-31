@@ -104,11 +104,6 @@ pub const SCENES: &[Scene] = &[
         chat(s);
         s.prefs.pinned = ["a", "g", "c"].map(str::to_owned).into()
     }),
-    ("compact", |s| {
-        chat(s);
-        s.prefs.pinned = vec!["c".into()];
-        s.toggle_compact()
-    }),
     ("menu", |s| {
         chat(s);
         (s.context, s.moving) = (Some((Chat::Bot("g".into()), 120.0, 190.0)), true)

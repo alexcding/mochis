@@ -1,11 +1,11 @@
 //! The roster of bots and groups, and the box that jumps to one.
 use super::theme::tiny;
-use super::{BAR, BELL, DOWN, SIDE, FOLDER, FOLDER_ADD, GEAR, STORE, UPDATE, HIDE, MUTE, PENCIL, PIN, TRASH, UP, avatar, face, face_on, first_line, label, plain, round, wash};
+use super::{BAR, BELL, DOWN, FOLDER, FOLDER_ADD, GEAR, STORE, UPDATE, HIDE, MUTE, PENCIL, PIN, TRASH, UP, avatar, face, face_on, first_line, label, round, wash};
 use crate::forms::{Sheet, Target};
 use crate::avatar::Mood;
 use crate::state::{Chat, Jump, Naming, Pane, Spot, State};
 use crate::types::Hit;
-use rune::{Anim, Cursor, Curve, Easing, El, Key, PayloadHoverPhase, ScrollSpec, Transition, col, el, row};
+use rune::{Cursor, El, Key, PayloadHoverPhase, ScrollSpec, col, el, row};
 use rune_kit::{Dialog, Kit, Menu, MenuEntry, MenuItem, Placement, TextInput, glyphs};
 
 /// A section being dragged, by its place.
@@ -26,22 +26,12 @@ fn header(k: &Kit, key: String, title: &str) -> El {
 }
 
 /// An update has downloaded: one press installs it and opens the new Mochis.
-fn update_button(s: &State, k: &Kit, compact: bool) -> Option<El> {
+fn update_button(s: &State, k: &Kit) -> Option<El> {
     let version = s.update_ready.as_deref()?;
     let words = if version.is_empty() { "Restart to Update".to_owned() } else { format!("Restart to update to {version}") };
-    let accent = k.c.text_accent;
-    let button = row()
-        .key("update-ready")
-        .size(32.0, 32.0)
-        .center()
-        .radius(16.0)
-        .hover_fill(k.c.hover)
-        .role("button")
-        .label(&words)
-        .focusable(true)
-        .on_press(State::restart_to_update)
-        .child(rune::icon(&UPDATE, 19.0).color(accent));
-    Some(if compact { row().w_full().justify_center().child(button) } else { button })
+    // The same white circle as the Marketplace button beside it.
+    let button = row().key("update-ready").size(36.0, 36.0).center().radius(18.0).fill(k.c.surface_raised).hover_fill(k.c.layer_02).border(0.5, k.c.border_muted);
+    Some(button.role("button").label(&words).help(&words).focusable(true).on_press(State::restart_to_update).child(rune::icon(&UPDATE, 20.0).color(k.c.text_accent)))
 }
 
 pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -53,25 +43,6 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     let named = !s.user.is_empty();
     let initials = row().size(36.0, 36.0).center().radius(18.0).fill(wash(k)).border(0.5, k.c.border_muted).child(label(super::initials(s), k.ty.ui, k.c.text_muted));
-    if s.is_compact() {
-        let who = named.then(|| user_menu(s, k, initials.role("button").label("Usage and settings").focusable(true), layer));
-        let foot = col()
-            .w_full()
-            .pt(2.0)
-            .pb(16.0)
-            .gap(4.0)
-            .items_center()
-            .child(plain(&SIDE, "Show names", State::toggle_compact, k).key("toggle-sidebar"))
-            .child(plain(&glyphs::PLUS, "New Bot", State::new_bot, k).key("add"))
-            .child(plain(&super::FIND, "Search", find, k).key("find"))
-            .children(update_button(s, k, true))
-            .child(plain(&STORE, "Marketplace", State::open_market, k).key("market"))
-            .children(who.map(|who| row().mt(8.0).child(who)));
-        // The faces come once the names are gone.
-        let come = Transition::asymmetric(Transition::opacity(), Transition::none());
-        let faces = shell(row().w_full().h(48.0).window_drag(), faces(s, k), foot).key("side-faces");
-        return el().key("sidebar").child(faces.transition(come).transition_motion(FACES_IN, Anim::INSTANT).enter_delay(0.075));
-    }
     let top = row()
         .w_full()
         .h(BAR)
@@ -80,14 +51,13 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .center_y()
         .justify_end()
         .window_drag()
-        .child(super::icon_button(&SIDE, "Show only faces", State::toggle_compact, k).key("toggle-sidebar"))
         .child(round(&super::FIND, "Search", find, k).key("find"))
         .child(round(&glyphs::PLUS, "New Bot", State::new_bot, k).key("add"));
     let who = row().h(44.0).px(4.0).pr(8.0).gap(8.0).center_y().radius(22.0).hover_fill(k.c.hover).role("button").label("Usage and settings").focusable(true);
     let who = who.child(initials).child(label(&s.user, k.ty.ui_medium, k.c.text_base).truncate().min_w(0.0));
     let who = row().grow(1.0).min_w(0.0).children(named.then(|| user_menu(s, k, who, layer)));
     let store = round(&STORE, "Marketplace", State::open_market, k).key("market");
-    let update = update_button(s, k, false);
+    let update = update_button(s, k);
     let foot = row().w_full().pl(16.0).pr(20.0).pt(10.0).pb(12.0).gap(9.0).center_y().child(who).children(near_limit(s, k)).children(update).child(store);
     let mut list = roster().px(12.0).pt(8.0).pb(18.0);
     let pinned = s.pinned();
@@ -105,7 +75,7 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         let (width, aside) = pins_fit(s.side().width() - 25.0, pinned.len());
         list = list.child(lands(pins.px(aside).children(pinned.iter().map(|chat| pin(s, k, chat, width))), Spot::Pins))
     }
-    list = list.children(creating(s, k, false));
+    list = list.children(creating(s, k));
     let named = !s.prefs.sections.is_empty();
     let mut first = pinned.is_empty() && s.creating.is_none();
     for (at, chats) in s.sections() {
@@ -162,16 +132,8 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             list = list.children(hidden.iter().map(|chat| entry(s, k, chat).opacity(0.6)))
         }
     }
-    // The names are there at once, and the chat slides off them.
-    let go = Transition::opacity();
-    el().key("sidebar").child(shell(top, list, foot).key("side-names").transition(go).transition_motion(NAMES_IN, NAMES_OUT))
+    el().key("sidebar").child(shell(top, list, foot))
 }
-
-/// How the names leave a sidebar that closes, and the faces come.
-/// A moment is enough to bring all the names at once, not each on its own.
-const NAMES_IN: Curve = Curve::linear(0.016);
-const NAMES_OUT: Curve = Curve::tween(0.075, Easing::EASE_OUT);
-const FACES_IN: Curve = Curve::tween(0.125, Easing::cubic(0.22, 1.0, 0.36, 1.0));
 
 fn shell(top: El, list: El, foot: El) -> El {
     col().role("navigation").label("Bots and groups").w_full().h_full().child(top).child(list).child(foot)
@@ -183,40 +145,12 @@ fn roster() -> El {
         .on_secondary_press(|s: &mut State, at, _| s.section_menu = Some((None, at.x, at.y)))
 }
 
-/// The sidebar with only faces, which has lines where the sections meet. A closed section stays
-/// away, unless its chat is open or has something new.
-fn faces(s: &State, k: &Kit) -> El {
-    let pinned = s.pinned();
-    let shows = |at: Option<usize>, chat: &Chat| at.is_none_or(|at| !s.prefs.sections[at].closed) || is_on(s, chat) || is_unread(s, chat);
-    let parts = s.sections().into_iter().map(|(at, chats)| chats.into_iter().filter(|chat| shows(at, chat)).collect::<Vec<_>>());
-    let mut list = roster().px(17.0).pb(18.0);
-    let mut above = None;
-    for (at, chats) in std::iter::once(pinned).chain(parts).enumerate().filter(|(_, chats)| !chats.is_empty()) {
-        if let Some(above) = above {
-            list = list.child(row().w_full().my(if above == 0 { 12.0 } else { 8.0 }).child(super::theme::hairline(k)))
-        }
-        above = Some(at);
-        list = list.children(chats.iter().map(|chat| tile(s, k, chat)))
-    }
-    list.children(creating(s, k, true))
-}
-
-/// A chat with only its face.
-fn tile(s: &State, k: &Kit, chat: &Chat) -> El {
-    let body = row().size(54.0, 54.0).center().radius(14.0).child(face_on(s, k, chat, 36.0, ground(s, k, chat)));
-    let body = if is_unread(s, chat) { body.child(dot(s, k, chat).pin(None, Some(6.0), Some(6.0), None)) } else { body };
-    opens(s, k, chat, body).help(s.title(chat))
-}
-
 /// The bot being made, until the engine has it.
-fn creating(s: &State, k: &Kit, compact: bool) -> Option<El> {
+fn creating(s: &State, k: &Kit) -> Option<El> {
     let bot = s.creating.as_ref()?;
     let line = row().key("creating").w_full().h(54.0).px(8.0).gap(9.0).center_y().radius(14.0).opacity(0.6);
     let line = if bot.shown { line.fill(wash(k)) } else { line };
     let face = s.faces.draw("new", bot.look, 38.0, Mood::Think, k.dark).ml(-1.0);
-    if compact {
-        return Some(line.justify_center().child(face));
-    }
     let words = col().grow(1.0).min_w(0.0).child(label(&bot.name, k.ty.ui_medium, k.c.text_base).truncate()).child(label("Creating…", k.ty.small, k.c.text_muted));
     Some(line.child(face).child(words))
 }

@@ -24,7 +24,7 @@ const PANES: [(Pane, &str, &rune::Icon); 8] = [
     (Pane::About, "About", &INFO),
 ];
 
-pub const SHORTCUTS: [(&str, &str); 16] = [
+pub const SHORTCUTS: [(&str, &str); 15] = [
     ("Point and Chat, from any app", "⌥Space"),
     ("Search bots, chats and messages", "⌘K"),
     ("Find in the open chat", "⌘F"),
@@ -35,7 +35,6 @@ pub const SHORTCUTS: [(&str, &str); 16] = [
     ("Bot settings", "⇧⌘,"),
     ("Settings", "⌘,"),
     ("Marketplace", "⇧⌘M"),
-    ("Show only faces in the sidebar", "⌘B"),
     ("Back and forward", "⌘[ ⌘]"),
     ("Previous and next chat", "⌥⌘↑ ⌥⌘↓"),
     ("First to ninth chat", "⌘1 – ⌘9"),

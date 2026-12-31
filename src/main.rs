@@ -59,7 +59,7 @@ fn shortcut(keys: &str) -> Shortcut {
 type Command = (&'static str, &'static str, &'static str, fn(&mut State, &mut Tx));
 
 /// The menu bar's commands: menu, title, keys, and what each does.
-const COMMANDS: [Command; 24] = [
+const COMMANDS: [Command; 23] = [
     ("File", "New Bot", "cmd+n", |s, _| s.new_bot()),
     ("File", "New Group Chat", "cmd+shift+n", |s, _| s.new_group()),
     ("File", "Settings…", "cmd+,", |s, _| s.open_settings(Pane::General)),
@@ -72,7 +72,6 @@ const COMMANDS: [Command; 24] = [
     ("View", "Message Box", "cmd+i", |s, _| s.composer.focused = true),
     ("View", "Details", "cmd+shift+i", |s, _| s.toggle_details()),
     ("View", "Bot Settings", "cmd+shift+,", |s, _| if s.open_bot().is_some() { s.show_panel(Panel::Settings) }),
-    ("View", "Faces Only", "cmd+b", |s, _| s.toggle_compact()),
     ("Go", "Back", "cmd+[", |s, _| s.go_back(true)),
     ("Go", "Forward", "cmd+]", |s, _| s.go_back(false)),
     ("Go", "Previous Chat", "cmd+alt+up", |s, _| s.step(-1)),
@@ -176,7 +175,6 @@ fn set_quick(s: &mut State) {
 fn step(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
     s.faces.step(if s.app.is_some() { START.elapsed().as_secs_f64() } else { now });
-    s.settle_side();
     let typed = s.composer.text.len();
     if std::mem::replace(&mut s.typed, typed) != typed && s.composer.focused && typed > 0 {
         tx.read_layout("text-box", |s: &mut State, at, _| at.into_iter().for_each(|at| s.faces.read(at)))
@@ -655,7 +653,7 @@ mod tests {
         assert!(window.find("update-ready").is_none(), "nothing to install, no button");
         window.update(|s, _| s.update_ready = Some("0.1.2".into()));
         run(&mut window, 10);
-        // Before the Marketplace, in both widths of the sidebar.
+        // Before the Marketplace.
         let x = |w: &Runtime<State>, key: &str| w.presented(key).unwrap().0[0];
         assert!(x(&window, "update-ready") < x(&window, "market"));
         // Not while bots move, and a bot at work makes it ask once.
@@ -675,35 +673,6 @@ mod tests {
         window.click("update-ready");
         window.frame(0.016);
         assert!(window.state.notice.as_deref().is_some_and(|n| n.starts_with("Installing the update")));
-        window.update(|s, _| s.toggle_compact());
-        run(&mut window, 40);
-        assert!(window.find("update-ready").is_some() && window.presented("update-ready").unwrap().0[1] < window.presented("market").unwrap().0[1]);
-    }
-
-    #[test]
-    fn the_sidebar_folds_without_anything_flying_about() {
-        let mut window = window("pinned", false);
-        run(&mut window, 60);
-        let left = |window: &Runtime<State>| window.presented("main-column").unwrap().0[0];
-        for (from, to) in [(280.0, 88.0), (88.0, 280.0)] {
-            run(&mut window, 30);
-            assert_eq!(left(&window), from);
-            window.click("toggle-sidebar");
-            window.frame(1.0 / 60.0);
-            let seen = |window: &Runtime<State>| ["toggle-sidebar", "market", "chat-a", "chat-l"].map(|key| window.presented(key).unwrap().0);
-            let places = seen(&window);
-            let mut last = left(&window);
-            for _ in 0..12 {
-                window.frame(1.0 / 60.0);
-                assert_eq!(seen(&window), places, "the buttons and chats stay where they are");
-                let now = left(&window);
-                assert!((now - to).abs() <= (last - to).abs(), "the chat only goes one way");
-                last = now
-            }
-            assert!((last - to).abs() < 1.0, "it takes a fifth of a second");
-            let shown = ["toggle-sidebar", "chat-l"].map(|key| window.presented(key).unwrap().1);
-            assert!(shown.iter().all(|shown| *shown > 0.97), "{shown:?}")
-        }
     }
 
     #[test]
@@ -711,7 +680,7 @@ mod tests {
         let mut window = window("pinned", false);
         run(&mut window, 30);
         let width = |window: &Runtime<State>| window.presented("main-column").unwrap().0[0];
-        for (to, held, left) in [(330.0, 330.0, 330.0), (180.0, 180.0, 88.0), (120.0, 120.0, 88.0), (200.0, 200.0, 240.0)] {
+        for (to, held, left) in [(330.0, 330.0, 330.0), (180.0, 240.0, 240.0), (120.0, 240.0, 240.0), (300.0, 300.0, 300.0)] {
             let from = middle(&window, "sidebar-grip").0;
             window.pointer_down(from, 400.0);
             window.pointer_move((from + to) / 2.0, 400.0);

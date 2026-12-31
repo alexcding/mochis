@@ -44,7 +44,7 @@ icons! {
     EYE = "bots-eye" r#"<path d="M1.8 8C3.2 5.3 5.4 3.9 8 3.9S12.8 5.3 14.2 8C12.8 10.7 10.6 12.1 8 12.1S3.2 10.7 1.8 8Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.1" fill="none"/>"#;
     POINTER = "bots-pointer" r#"<path d="M3.5 2.8L12.4 6.6L8.6 8.1L7.1 11.9Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/><path d="M8.6 8.1L12.2 11.7" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/><path d="M3 13.2H6" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>"#;
     SHRINK = "bots-shrink" r#"<path d="M9.5 6.5L13.5 2.5M9.5 6.5V3.4M9.5 6.5H12.6M6.5 9.5L2.5 13.5M6.5 9.5V12.6M6.5 9.5H3.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
-    UPDATE = "bots-update" r#"<circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="0.9" fill="none"/><path d="M8 10.9V5.3M5.7 7.5L8 5.2L10.3 7.5" stroke="currentColor" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
+    UPDATE = "bots-update" r#"<path d="M5 12.2H4.6Q2 12 2 9.7Q2 7.6 4.1 7.2Q4.5 3.7 8 3.7Q11.2 3.7 11.8 6.7Q14 7 14 9.4Q14 12 11.4 12.2H11M8 7.8V13.4M6.1 11.5L8 13.4L9.9 11.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     GEAR = "bots-gear" r#"<circle cx="8" cy="8" r="1.9" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6.9 2.6Q8 1.9 9.1 2.6L12.1 4.3Q13.2 4.9 13.2 6.2V9.8Q13.2 11.1 12.1 11.7L9.1 13.4Q8 14.1 6.9 13.4L3.9 11.7Q2.8 11.1 2.8 9.8V6.2Q2.8 4.9 3.9 4.3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#;
     REPLY = "bots-reply" r#"<path d="M6.5 4L3 7.5L6.5 11M3 7.5H9.5A3.5 3.5 0 0 1 13 11V12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     TRASH = "bots-trash" r#"<path d="M3 4.5H13M6.2 4.5V3H9.8V4.5M4.3 4.5L4.9 13H11.1L11.7 4.5M6.8 7V10.6M9.2 7V10.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
@@ -55,7 +55,6 @@ icons! {
     FOLDER_ADD = "bots-folder-add" r#"<path d="M14 8V6.2Q14 5 12.8 5H7.4L5.8 3.3H3.2Q2 3.3 2 4.5V11.5Q2 12.7 3.2 12.7H8.5M12.5 10.2V14.2M10.5 12.2H14.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     BELL = "bots-bell" r#"<path d="M8.6 2.7Q4.6 2.2 4.4 6.4Q4.4 9 3.2 10.8H12.8Q11.8 9.3 11.6 7.6M6.6 13Q8 14 9.4 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><circle cx="11.7" cy="4.2" r="1.8" fill="currentColor"/>"#;
     HIDE = "bots-hide" r#"<path d="M3 3L13 13M6 4.3Q11.4 2.7 14 8Q13.2 9.6 12 10.6M10 11.7Q4.6 13.3 2 8Q2.8 6.4 4 5.4M6.7 6.7A1.9 1.9 0 0 0 9.3 9.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
-    SIDE = "bots-side" r#"<rect x="1.7" y="3" width="12.6" height="10" rx="1.3" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M5.1 3.2V12.8" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     KEYS = "bots-keys" r#"<rect x="1.8" y="4" width="12.4" height="8" rx="1.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M4.4 6.6H4.5M7 6.6H7.1M9.6 6.6H9.7M11.6 6.6H11.7M5.6 9.5H10.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     INFO = "bots-info" r#"<circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M8 7.4V11M8 5.1V5.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     MIC = "bots-mic" r#"<rect x="6" y="2" width="4" height="7.2" rx="2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M3.6 7.6Q3.8 11.4 8 11.4Q12.2 11.4 12.4 7.6M8 11.4V14" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
@@ -104,21 +103,6 @@ fn icon_size(icon: &'static Icon) -> f32 {
     } else {
         20.0
     }
-}
-
-/// A round button without a fill, for the narrow sidebar.
-fn plain<M>(icon: &'static Icon, title: &str, press: impl rune::IntoPressHandler<M>, k: &Kit) -> El {
-    row()
-        .size(36.0, 36.0)
-        .center()
-        .radius(18.0)
-        .hover_fill(k.c.hover)
-        .role("button")
-        .label(title)
-        .help(title)
-        .focusable(true)
-        .on_press(press)
-        .child(rune::icon(icon, if std::ptr::eq(icon, &SIDE) { 18.0 } else { icon_size(icon) }).color(k.c.icon_muted))
 }
 
 /// A round white button that floats over a pane.
@@ -195,7 +179,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .main_min_width(380.0)
         .pane_motion(PaneMotion::new().spring(SLIDE))
         .grip_step(16.0, 16.0)
-        .on_sidebar_width_change(State::step_side)
         .reduced_motion(cx.is_reduced_motion());
     if ready && s.open.is_some() && s.group.is_none() && !s.creating.as_ref().is_some_and(|c| c.shown) {
         let details = panel::view(s, &k, &mut layer);
