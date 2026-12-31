@@ -13,12 +13,32 @@ use serde_json::{Value, json};
 const HOPS: i64 = 4;
 
 impl Host {
+    /// The group's files: those sent in it, in a folder of its own, which every bot in it can read.
+    pub fn group_folder(&self, group: &str) -> std::path::PathBuf {
+        self.data().join("group-files").join(group.replace(['/', '\\', '.'], "_"))
+    }
+
     fn groups_changed(&self, group: &str) {
         self.tell(json!({"type": "channels-changed", "channelId": group}))
     }
 
-    pub fn save_group(&self, id: &str, draft: &Draft) -> Result<Group> {
+    /// Makes a group, or changes one. A bot taken out of it stops what it does there.
+    pub async fn save_group(&self, id: &str, draft: &Draft) -> Result<Group> {
+        let before = self.store().group(id).map(|g| g.members).unwrap_or_default();
+        let mut gone = vec![];
+        for bot in before.iter().filter(|b| !draft.members.iter().any(|m| m.agent_id == **b)) {
+            gone.push((bot.clone(), self.store().member_thread(id, bot)?, self.store().running_tasks(bot, Some(id))?));
+        }
         let group = self.store().save_group(id, draft)?;
+        for (bot, thread, tasks) in gone {
+            for task in tasks {
+                self.store().end_task(&task.id, "stopped", "The bot left the group.")?;
+            }
+            if let Some(thread) = thread {
+                self.forget_thread_turn(&thread);
+                self.dispatch(json!({"type": "thread.delete", "threadId": thread})).await.inspect_err(|e| tracing::warn!("{bot}'s part in a group stayed: {e}")).ok();
+            }
+        }
         self.groups_changed(id);
         Ok(group)
     }
@@ -72,6 +92,9 @@ impl Host {
             return Err(Error::Invalid("Write something first.".into()));
         }
         let group = self.store().group(id)?;
+        if group.members.is_empty() {
+            return Err(Error::Invalid("This group has no bots left.".into()));
+        }
         let bot = to.filter(|b| group.members.iter().any(|m| m == b)).unwrap_or(&group.lead).to_owned();
         self.store().say(id, "", text.trim(), "")?;
         self.groups_changed(id);
@@ -129,8 +152,8 @@ impl Host {
             .filter(|m| m.role == Role::Assistant && !m.text.trim().is_empty() && m.turn_id.is_some() && m.turn_id == turn)
             .map(|m| m.text.trim())
             .collect();
-        let failed = conversation::messages(std::slice::from_ref(thread), &Default::default()).last().is_some_and(|m| m.status == "error");
-        let ended = if said.is_empty() && failed { self.store().end_task(&task.id, "failed", "The bot's tool stopped.")? } else { self.store().end_task(&task.id, "completed", "")? };
+        let failed = thread.latest_turn.as_ref().is_some_and(|t| t.state == cascade_chat::contracts::orchestration::OrchestrationLatestTurnState::Error);
+        let ended = if failed { self.store().end_task(&task.id, "failed", "The bot's tool stopped.")? } else { self.store().end_task(&task.id, "completed", "")? };
         if !ended {
             return Ok(());
         }
@@ -149,6 +172,15 @@ impl Host {
                 Box::pin(self.give(&group_now, &other, &line, task.hops + 1)).await?;
             }
         }
+        Ok(())
+    }
+
+    /// A bot's thread in a group couldn't start a turn: its task ends, as no turn will end it.
+    pub(crate) fn group_turn_failed(&self, group: &str, bot: &str, why: &str) -> Result<()> {
+        for task in self.store().running_tasks(bot, Some(group))? {
+            self.store().end_task(&task.id, "failed", why)?;
+        }
+        self.groups_changed(group);
         Ok(())
     }
 

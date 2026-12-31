@@ -186,6 +186,12 @@ impl Store {
         Ok(())
     }
 
+    /// A message sent again for a routine's run shows as that run too.
+    pub fn copy_run(&self, from: &str, to: &str) -> Result<()> {
+        self.db().execute("INSERT INTO runs SELECT ?2, routine, bot, name, ?3 FROM runs WHERE message = ?1", params![from, to, now()])?;
+        Ok(())
+    }
+
     /// The names of the routines that sent each message, by the message.
     pub fn runs(&self, bot: &str) -> Result<HashMap<String, String>> {
         let db = self.db();

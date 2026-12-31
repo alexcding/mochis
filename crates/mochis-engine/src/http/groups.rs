@@ -58,10 +58,10 @@ async fn command(State(host): State<Host>, Json(body): Json<Value>) -> Result<Js
     let Ok(a) = serde_json::from_value::<Addressed>(body) else { return Err(Error::NotYet) };
     let id = &a.channel_id;
     match a.command {
-        Command::Save { draft } => return Ok(Json(json!(host.save_group(id, &draft)?))),
+        Command::Save { draft } => return Ok(Json(json!(host.save_group(id, &draft).await?))),
         Command::Send { text, recipient_agent_id, attachment_draft_ids } => {
             // The group's files are in a folder of its own, which every bot in it can read.
-            let folder = host.data().join("group-files").join(id.replace(['/', '\\', '.'], "_"));
+            let folder = host.group_folder(id);
             let text = host.attach(&text, &attachment_draft_ids, &folder, None)?;
             host.say_in_group(id, &text, recipient_agent_id.as_deref()).await?
         }

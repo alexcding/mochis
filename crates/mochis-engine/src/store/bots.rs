@@ -82,8 +82,23 @@ impl Store {
         if done == 0 { Err(Error::Gone("This bot")) } else { Ok(()) }
     }
 
+    /// Ends a bot, with its parts in groups: its tasks stop, and a group it led gets its next bot as the lead.
     pub fn remove_bot(&self, id: &str) -> Result<()> {
-        self.db().execute("DELETE FROM bots WHERE id = ?", [id])?;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("UPDATE tasks SET state = 'stopped', error = 'The bot was removed.' WHERE bot = ? AND state = 'running'", [id])?;
+        tx.execute("DELETE FROM bots WHERE id = ?", [id])?;
+        tx.execute(
+            "UPDATE groups SET lead = (SELECT bot FROM members WHERE grp = groups.id ORDER BY place LIMIT 1)
+             WHERE lead = ?1 AND EXISTS (SELECT 1 FROM members WHERE grp = groups.id)",
+            [id],
+        )?;
+        Ok(tx.commit()?)
+    }
+
+    /// A bot's parts in groups start again in new threads, which are told all the group said.
+    pub fn forget_member_threads(&self, bot: &str) -> Result<()> {
+        self.db().execute("UPDATE members SET thread = NULL, seen = 0 WHERE bot = ?", [bot])?;
         Ok(())
     }
 

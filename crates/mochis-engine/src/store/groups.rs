@@ -193,6 +193,21 @@ impl Store {
         Ok(tasks)
     }
 
+    /// Tasks that were running when the engine stopped: no turn will end them now.
+    pub fn fail_running_tasks(&self, why: &str) -> Result<usize> {
+        Ok(self.db().execute("UPDATE tasks SET state = 'failed', error = ? WHERE state = 'running'", [why])?)
+    }
+
+    /// The tasks of one bot that run, in any group, or one group.
+    pub fn running_tasks(&self, bot: &str, group: Option<&str>) -> Result<Vec<Task>> {
+        let db = self.db();
+        let mut all = db.prepare_cached("SELECT id, grp, bot, instruction, state, error, hops FROM tasks WHERE bot = ?1 AND state = 'running' AND (?2 IS NULL OR grp = ?2)")?;
+        let tasks = all
+            .query_map(params![bot, group], |r| Ok(Task { id: r.get(0)?, group: r.get(1)?, bot: r.get(2)?, instruction: r.get(3)?, state: r.get(4)?, error: r.get(5)?, hops: r.get(6)? }))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(tasks)
+    }
+
     /// Ends a task. Only one that runs, so that a late end doesn't undo a stop.
     pub fn end_task(&self, id: &str, state: &str, error: &str) -> Result<bool> {
         Ok(self.db().execute("UPDATE tasks SET state = ?2, error = ?3 WHERE id = ?1 AND state = 'running'", [id, state, error])? > 0)
@@ -221,6 +236,25 @@ mod tests {
         assert_eq!(store.routines("a").unwrap().len(), 1);
         store.remove_group("g").unwrap();
         assert!(store.routines("g").unwrap().is_empty(), "they end with it");
+    }
+
+    #[test]
+    fn a_removed_bot_leaves_its_groups_with_a_lead_and_no_work() {
+        let store = Store::in_memory().unwrap();
+        for id in ["a", "b"] {
+            store.add_bot(&bot(id), &format!("t-{id}")).unwrap();
+        }
+        store.save_group("g", &draft(&["a", "b"], "a")).unwrap();
+        let task = store.add_task("g", "a", "Plan it", 0).unwrap();
+        store.add_task("g", "b", "Check it", 0).unwrap();
+        store.remove_bot("a").unwrap();
+        let g = store.group("g").unwrap();
+        assert_eq!((g.members, g.lead), (vec!["b".to_owned()], "b".to_owned()));
+        let tasks = store.tasks("g").unwrap();
+        assert_eq!(tasks.iter().find(|t| t.id == task.id).unwrap().state, "stopped");
+        assert_eq!(store.running_tasks("b", Some("g")).unwrap().len(), 1, "the others' work goes on");
+        assert_eq!(store.fail_running_tasks("restarted").unwrap(), 1);
+        assert!(store.running_tasks("b", None).unwrap().is_empty());
     }
 
     #[test]

@@ -95,6 +95,8 @@ pub struct PackedGroup {
     /// What was said, oldest first. `bot` is a bot's key, or empty for the user.
     pub said: Vec<PackedSaid>,
     pub routines: Vec<PackedRoutine>,
+    /// Where its files were, which what was said names. They come under `files/group-<key>/`.
+    pub folder: String,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -322,14 +324,19 @@ impl Host {
                 }
                 let said = self.store().said(&g.id, 0)?.into_iter().map(|s| PackedSaid { bot: s.bot, text: s.text }).collect();
                 let routines = packed_routines(self.store().routines(&g.id)?);
-                manifest.groups.push(PackedGroup { key: g.id, name: g.name, title: g.title, instructions: g.instructions, lead: g.lead, members: g.members, said, routines });
+                let folder = self.group_folder(&g.id).to_string_lossy().into_owned();
+                manifest.groups.push(PackedGroup { key: g.id, name: g.name, title: g.title, instructions: g.instructions, lead: g.lead, members: g.members, said, routines, folder });
             }
         }
         if order.include_server_preferences {
             let shared: Value = self.store().setting(crate::host::SHARED)?;
             manifest.preferences = Some(Preferences { shared_instructions: shared, apps: self.gateway().apps.list()? });
         }
-        let folders: Vec<(String, PathBuf)> = if order.include_files { bots.iter().map(|b| (b.id.clone(), PathBuf::from(&b.workspace_path))).collect() } else { vec![] };
+        let mut folders: Vec<(String, PathBuf)> = vec![];
+        if order.include_files {
+            folders.extend(bots.iter().map(|b| (b.id.clone(), PathBuf::from(&b.workspace_path))));
+            folders.extend(manifest.groups.iter().map(|g| (format!("group-{}", g.key), PathBuf::from(&g.folder))).filter(|(_, f)| f.is_dir()));
+        }
         let id = new_id();
         let folder = self.transfers().folder.clone();
         let file = folder.join(format!("{id}.export"));
@@ -469,6 +476,11 @@ impl Host {
                 }
             }
         }
+        // Each group that comes gets its id now, so that its files go to its folder.
+        let group_ids: HashMap<&str, String> = manifest.groups.iter().map(|g| (g.key.as_str(), new_id())).collect();
+        for g in &manifest.groups {
+            folders.insert(format!("group-{}", g.key), self.group_folder(&group_ids[g.key.as_str()]));
+        }
         let file_owned = file.to_owned();
         let wanted = folders.clone();
         if let Err(e) = blocking(move || unpack_files(&file_owned, &wanted)).await {
@@ -484,12 +496,15 @@ impl Host {
                 members: members.iter().map(|m| crate::store::MemberOf { agent_id: (*m).clone() }).collect(),
                 lead_agent_id: lead.clone(),
             };
-            let id = new_id();
-            match self.save_group(&id, &draft) {
+            let id = group_ids[g.key.as_str()].clone();
+            let (old, new) = (g.folder.clone(), self.group_folder(&id).to_string_lossy().into_owned());
+            match self.save_group(&id, &draft).await {
                 Ok(_) => {
                     for s in &g.said {
                         let bot = if s.bot.is_empty() { "" } else { new_ids.get(&s.bot).map(String::as_str).unwrap_or("") };
-                        self.store().say(&id, bot, &s.text, "")?;
+                        // The files it names are in the group's new folder.
+                        let text = if old.is_empty() { s.text.clone() } else { s.text.replace(&old, &new) };
+                        self.store().say(&id, bot, &text, "")?;
                     }
                     let last = self.store().said(&id, 0)?.last().map_or(0, |s| s.sequence);
                     self.store().read_group(&id, last)?;

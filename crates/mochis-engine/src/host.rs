@@ -106,6 +106,8 @@ impl Host {
             event["type"] = json!("browser-changed");
             told.send(event).ok();
         });
+        // A group task that ran when the engine stopped has no turn left to end it.
+        store.fail_running_tasks("Mochis stopped while the bot was at work.")?;
         let host = Self(Arc::new(Inner { config, id, store, chat, gateway, events, live: Mutex::default(), routines: routines.clone(), browser, provider_options, transfers: crate::transfer::Transfers::new(&config_data), usage: Default::default() }));
         tokio::spawn(relay::run(host.clone(), heard));
         tokio::spawn(crate::scheduler::run(host.clone(), routines));
@@ -278,7 +280,15 @@ impl Host {
         if change.name.as_ref().is_some_and(|n| n.trim().is_empty()) {
             return Err(Error::Invalid("A bot needs a name.".into()));
         }
+        let before = self.bot(id)?;
+        let switched = change.provider.is_some_and(|p| p != before.provider);
+        if switched && (self.live().turns.contains_key(id) || !self.0.store.running_tasks(id, None)?.is_empty()) {
+            return Err(Error::Busy("The bot is still at work."));
+        }
         self.0.store.change_bot(id, &change)?;
+        if switched {
+            self.switched_tool(id).await?
+        }
         if change.name.is_some() || change.title.is_some() || change.description.is_some() {
             self.retell(id).await?
         }
@@ -286,13 +296,42 @@ impl Host {
         self.bot(id)
     }
 
-    /// Ends a bot. Its folder stays, as the user's own files may be in it.
-    pub async fn remove_bot(&self, id: &str) -> Result<()> {
-        for thread in self.0.store.threads(id)? {
-            self.dispatch(json!({"type": "thread.delete", "threadId": thread})).await?
+    /// A thread keeps the command-line tool it started with, so a bot that changes tools goes on in new ones: its
+    /// chat starts afresh, and its parts in groups start again and are told all the group said. Its side threads
+    /// keep their own tool.
+    async fn switched_tool(&self, id: &str) -> Result<()> {
+        let (bot, old) = (self.bot(id)?, self.talking(id)?);
+        let thread = self.new_thread(&bot).await?;
+        self.0.store.add_thread(id, &thread)?;
+        let members: Vec<String> = self.0.store.other_threads(id)?.into_iter().filter(|t| self.0.store.group_of(t).ok().flatten().is_some()).collect();
+        self.0.store.forget_member_threads(id)?;
+        for old in members.iter().chain([&old]) {
+            self.dispatch(json!({"type": "thread.session.stop", "threadId": old})).await.ok();
         }
+        Ok(())
+    }
+
+    /// Ends a bot, with its parts in groups and its side threads. Its folder stays, as the user's own files may be
+    /// in it.
+    pub async fn remove_bot(&self, id: &str) -> Result<()> {
+        let groups: Vec<String> = self.0.store.groups()?.into_iter().filter(|g| g.members.iter().any(|m| m == id)).map(|g| g.id).collect();
+        let chats = self.0.store.threads(id)?;
+        let others = self.0.store.other_threads(id)?;
         self.0.store.remove_bot(id)?;
-        self.live().turns.remove(id);
+        {
+            let mut live = self.live();
+            live.turns.remove(id);
+            live.thread_turns.retain(|_, (bot, _)| bot != id);
+        }
+        // Each stops what it does: a bot that is gone does nothing more.
+        for thread in chats.iter().chain(&others) {
+            if let Err(e) = self.dispatch(json!({"type": "thread.delete", "threadId": thread})).await {
+                tracing::warn!("a thread of a removed bot stayed: {e}")
+            }
+        }
+        for group in groups {
+            self.tell(json!({"type": "channels-changed", "channelId": group}))
+        }
         self.tell_bots()
     }
 
@@ -390,10 +429,21 @@ impl Host {
 
     /// Gives a bot's thread a message. A busy one gets to it after what it does now.
     pub(crate) async fn start_turn(&self, thread: &str, bot: &Bot, text: &str, message: &str) -> Result<()> {
+        // A thread that has talked keeps its command-line tool: a side thread of a bot that changed tools goes on
+        // with the one it had.
+        let mut selection = bot.selection();
+        if let Some(t) = self.thread(thread).await?
+            && t.latest_turn.is_some()
+        {
+            let theirs = serde_json::to_value(&t.model_selection).unwrap_or_default();
+            if theirs["provider"] != selection["provider"] {
+                selection = theirs
+            }
+        }
         self.dispatch(json!({
             "type": "thread.turn.start", "threadId": thread,
             "message": {"messageId": message, "role": "user", "text": text, "attachments": []},
-            "modelSelection": bot.selection(), "providerOptions": self.0.provider_options, "assistantDeliveryMode": "streaming", "dispatchMode": "queue",
+            "modelSelection": selection, "providerOptions": self.0.provider_options, "assistantDeliveryMode": "streaming", "dispatchMode": "queue",
             "runtimeMode": bot.access.mode(), "interactionMode": "default"
         }))
         .await
@@ -403,12 +453,23 @@ impl Host {
         self.dispatch(json!({"type": "thread.turn.interrupt", "threadId": thread, "turnId": null})).await
     }
 
-    /// Sends again what the user said before a turn that broke off.
+    /// Sends again the message that started a turn that broke off: the user's, with its files, or a routine's run.
     pub async fn retry(&self, bot: &str, turn: &str) -> Result<Value> {
         let all = self.messages(bot).await?;
-        let broke = all.iter().position(|m| m.turn_id == turn && m.author != "user").ok_or(Error::Gone("This reply"))?;
-        let asked = all[..broke].iter().rev().find(|m| m.author == "user").ok_or(Error::Gone("This message"))?;
-        self.send(bot, &asked.text).await
+        let broke = all.iter().position(|m| m.turn_id == turn && m.author == "assistant").ok_or(Error::Gone("This reply"))?;
+        let asked = all[..broke].iter().rev().find(|m| m.author == "user" || m.item_type == "routine-run-event").ok_or(Error::Gone("This message"))?;
+        // As it was sent, with the lines that name its files, which the page leaves out.
+        let mut raw = None;
+        for id in self.0.store.threads(bot)? {
+            if let Some(t) = self.thread(&id).await? {
+                raw = raw.or_else(|| t.messages.iter().find(|m| m.id.as_str() == asked.id).map(|m| m.text.clone()));
+            }
+        }
+        let message = new_id();
+        if asked.item_type == "routine-run-event" {
+            self.0.store.copy_run(&asked.id, &message)?;
+        }
+        self.send_as(bot, &raw.unwrap_or_else(|| asked.text.clone()), message).await
     }
 
     pub async fn stop(&self, bot: &str, turn: Option<&str>) -> Result<()> {
@@ -586,6 +647,12 @@ impl Host {
     // For the relay.
 
     /// Notes a bot's turn in a group, and gives back the one before.
+    pub(crate) fn forget_thread_turn(&self, thread: &str) {
+        let mut live = self.live();
+        live.thread_turns.remove(thread);
+        live.stale_threads.remove(thread);
+    }
+
     pub(crate) fn set_thread_turn(&self, thread: &str, bot: &str, turn: Option<String>) -> Option<String> {
         let mut live = self.live();
         let before = match turn {

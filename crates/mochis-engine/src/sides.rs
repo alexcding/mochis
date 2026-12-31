@@ -115,7 +115,11 @@ impl Host {
     pub(crate) async fn side_turn(&self, bot: &str, id: &str, ended: bool) -> Result<()> {
         if ended {
             let thread = self.thread(id).await?;
-            let answered = thread.is_some_and(|t| t.messages.iter().any(|m| m.role == Role::Assistant && !m.text.is_empty()));
+            // An answer in its last turn, which went well: what it was started with doesn't count.
+            let answered = thread.is_some_and(|t| {
+                let Some(turn) = t.latest_turn.as_ref().filter(|turn| turn.state != cascade_chat::contracts::orchestration::OrchestrationLatestTurnState::Error) else { return false };
+                t.messages.iter().any(|m| m.role == Role::Assistant && !m.text.is_empty() && m.turn_id.as_ref() == Some(&turn.turn_id))
+            });
             self.store().set_side_outcome(id, if answered { "completed" } else { "failed" })?;
         }
         self.sides_changed(bot);

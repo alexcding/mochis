@@ -38,12 +38,36 @@ pub struct Http {
 #[error("This app needs you to sign in again.")]
 pub struct NeedsSignIn;
 
+/// Raised when a server forgot the session it gave: it did nothing, and a new connection may try again.
+#[derive(Debug, thiserror::Error)]
+#[error("The app forgot its session.")]
+pub struct SessionGone;
+
+/// An error the app gave about the call itself: the connection to it is fine.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Failed(pub String);
+
+/// Names and values, as the app sends them, a list of {key, value}, or as other apps write them, an object.
+pub fn pairs(value: &Value) -> Vec<(String, String)> {
+    let pair = |k: &str, v: &Value| Some((k.trim().to_owned(), v.as_str()?.to_owned())).filter(|(k, _)| !k.is_empty());
+    match value {
+        Value::Array(all) => all.iter().filter_map(|p| pair(p["key"].as_str()?, &p["value"])).collect(),
+        Value::Object(all) => all.iter().filter_map(|(k, v)| pair(k, v)).collect(),
+        _ => vec![],
+    }
+}
+
+/// The app's address on the web, if it is there and not on this Mac. The app sends an empty one for a program.
+pub fn url(config: &Value) -> Option<&str> {
+    config["url"].as_str().map(str::trim).filter(|u| !u.is_empty())
+}
+
 impl Client {
     /// Starts a server from its config, and says hello to it.
     pub async fn connect(config: &Value, http: &reqwest::Client, token: Option<&str>) -> Result<Self> {
-        let client = if let Some(url) = config["url"].as_str() {
-            let mut headers: Vec<(String, String)> =
-                config["headers"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
+        let client = if let Some(url) = url(config) {
+            let mut headers = pairs(&config["headers"]);
             if let Some(token) = token {
                 headers.push(("Authorization".into(), format!("Bearer {token}")));
             }
@@ -51,7 +75,8 @@ impl Client {
         } else {
             let command = config["command"].as_str().context("This app has neither an address nor a program")?;
             let args: Vec<&str> = config["args"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            Self::Stdio(Stdio::start(command, &args, config["env"].as_object())?)
+            let folder = config["workingDirectory"].as_str().map(str::trim).filter(|f| !f.is_empty());
+            Self::Stdio(Stdio::start(command, &args, &pairs(&config["env"]), folder)?)
         };
         let hello = json!({"protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "Mochis", "version": env!("CARGO_PKG_VERSION")}});
         client.call("initialize", hello).await?;
@@ -65,7 +90,7 @@ impl Client {
             Self::Http(h) => h.call(method, params).await?,
         };
         if let Some(error) = answer.get("error") {
-            bail!("{}", error["message"].as_str().unwrap_or("The app failed."))
+            return Err(Failed(error["message"].as_str().unwrap_or("The app failed.").to_owned()).into());
         }
         Ok(answer["result"].clone())
     }
@@ -92,6 +117,14 @@ impl Client {
         Ok(all)
     }
 
+    /// Whether its program still runs. An app on the web always may be there.
+    pub async fn alive(&self) -> bool {
+        match self {
+            Self::Stdio(s) => s.child.lock().await.try_wait().is_ok_and(|done| done.is_none()),
+            Self::Http(_) => true,
+        }
+    }
+
     pub async fn stop(&self) {
         if let Self::Stdio(s) = self {
             let mut child = s.child.lock().await;
@@ -105,10 +138,13 @@ impl Client {
 }
 
 impl Stdio {
-    fn start(command: &str, args: &[&str], env: Option<&serde_json::Map<String, Value>>) -> Result<Self> {
+    fn start(command: &str, args: &[&str], env: &[(String, String)], folder: Option<&str>) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(command);
+        if let Some(folder) = folder {
+            cmd.current_dir(folder);
+        }
         cmd.args(args)
-            .envs(env.into_iter().flatten().filter_map(|(k, v)| Some((k, v.as_str()?))))
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -180,6 +216,10 @@ impl Http {
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             return Err(NeedsSignIn.into());
         }
+        // A server that ends a session answers 404 to it.
+        if response.status() == reqwest::StatusCode::NOT_FOUND && self.session.lock().await.is_some() {
+            return Err(SessionGone.into());
+        }
         if !response.status().is_success() {
             bail!("The app answered {}.", response.status())
         }
@@ -220,12 +260,24 @@ mod tests {
             case "$line" in
               *initialize*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}\n' "$id" ;;
               *tools/list*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"pears","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
-              *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"3 pears"}]}}\n' "$id" ;;
+              *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s pears"}]}}\n' "$id" "$PEARS" ;;
             esac
           done"#;
-        let client = Client::connect(&json!({"command": "/bin/sh", "args": ["-c", script]}), &reqwest::Client::new(), None).await.unwrap();
+        let config = json!({"command": "/bin/sh", "args": ["-c", script], "url": "", "env": [{"key": "PEARS", "value": "3"}]});
+        let client = Client::connect(&config, &reqwest::Client::new(), None).await.unwrap();
         assert_eq!(client.tools().await.unwrap()[0]["name"], "pears");
         assert_eq!(client.call("tools/call", json!({"name": "pears"})).await.unwrap()["content"][0]["text"], "3 pears");
+        assert!(client.alive().await);
         client.stop().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!client.alive().await, "a program that ended isn't there");
+    }
+
+    #[test]
+    fn names_and_values_come_in_either_form() {
+        let want = vec![("A".to_owned(), "1".to_owned())];
+        assert_eq!(pairs(&json!([{"key": "A", "value": "1"}, {"key": " ", "value": "x"}])), want);
+        assert_eq!(pairs(&json!({"A": "1"})), want);
+        assert_eq!(url(&json!({"url": " "})), None, "a program has no address");
     }
 }

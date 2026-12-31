@@ -113,6 +113,23 @@ impl Engine {
         })
     }
 
+    /// The secret opens the admin API: the bots' programs, and anything they run, never get it.
+    fn no_child_has_the_secret(&self) {
+        let (mut all, mut next) = (vec![], vec![self.child.id().to_string()]);
+        while let Some(pid) = next.pop() {
+            let out = Command::new("pgrep").args(["-P", &pid]).output().unwrap();
+            next.extend(String::from_utf8_lossy(&out.stdout).split_whitespace().map(str::to_owned));
+            all.push(pid);
+        }
+        assert!(all.len() > 1, "the bot's program runs");
+        for pid in &all[1..] {
+            // `ps -E` shows the environment a process started with.
+            let out = Command::new("ps").args(["-E", "-ww", "-o", "command=", "-p", pid]).output().unwrap();
+            let seen = String::from_utf8_lossy(&out.stdout);
+            assert!(!seen.contains("OPENBOT_LOCAL_SERVER_SECRET"), "{pid} has the secret: {}", seen.chars().take(200).collect::<String>());
+        }
+    }
+
     fn until<T>(&self, what: &str, done: impl Fn() -> Option<T>) -> T {
         let start = Instant::now();
         loop {
@@ -150,10 +167,11 @@ fn only_who_signed_in_gets_in() {
     let mut engine = Engine::start(root.path());
     assert_eq!(engine.ask("POST", "/v1/auth/login", json!({"password": "wrong"})).0, 401);
     assert_eq!(engine.get("/v1/agents"), json!([]));
+    assert_eq!(engine.get("/v1/me")["username"], "owner", "the app asks this to see that the engine answers");
     assert_eq!(engine.ask("GET", "/v1/not-yet", json!({})).0, 501);
     assert_eq!(engine.ask("POST", "/mcp", json!({"id": 1, "method": "tools/list"})).0, 401, "the app's token isn't a bot's");
     engine.token = "guess".into();
-    for (method, path) in [("GET", "/v1/agents"), ("POST", "/v1/approvals/respond"), ("GET", "/v1/agents/a/memories")] {
+    for (method, path) in [("GET", "/v1/me"), ("GET", "/v1/agents"), ("POST", "/v1/approvals/respond"), ("GET", "/v1/agents/a/memories")] {
         assert_eq!(engine.ask(method, path, json!({})).0, 401, "{path}")
     }
 }
@@ -181,6 +199,37 @@ fn a_bot_is_made_changed_copied_and_removed() {
     assert_eq!(engine.ask("DELETE", &format!("/v1/agents/{bot}"), json!({})).0, 200);
     assert_eq!(engine.get("/v1/agents").as_array().unwrap().len(), 1);
     assert_eq!(engine.ask("GET", &format!("/v1/agents/{bot}/conversation-page"), json!({})).0, 404);
+}
+
+#[test]
+fn a_group_whose_lead_is_removed_gets_another() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::start(root.path());
+    let (ada, bea) = (engine.bot("claude", "haiku"), engine.bot("claude", "haiku"));
+    let draft = json!({"name": "Team", "members": [{"agentId": ada}, {"agentId": bea}], "leadAgentId": ada});
+    engine.post("/v1/channels/commands", json!({"type": "save", "channelId": "g", "draft": draft}));
+    assert_eq!(engine.ask("DELETE", &format!("/v1/agents/{ada}"), json!({})).0, 200);
+    let group = engine.get("/v1/channels")[0].clone();
+    assert_eq!((group["leadAgentId"].clone(), group["members"].clone()), (json!(bea), json!([{"agentId": bea}])));
+    assert_eq!(engine.ask("DELETE", &format!("/v1/agents/{bea}"), json!({})).0, 200);
+    let (status, said) = engine.ask("POST", "/v1/channels/commands", json!({"type": "send", "channelId": "g", "text": "Hello", "recipientAgentId": null, "attachmentDraftIds": []}));
+    assert_eq!(status, 400, "a group with no bots says so: {said}");
+}
+
+#[test]
+#[ignore = "talks to a signed-in claude and codex"]
+fn a_bot_that_changes_tools_goes_on() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::start(root.path());
+    let bot = engine.bot("claude", "haiku");
+    println!("claude: {}", words(&engine.talk(&bot, "Say hello in three words.")));
+    assert_eq!(engine.ask("PATCH", &format!("/v1/agents/{bot}"), json!({"provider": "codex", "model": "gpt-6-astra"})).0, 200);
+    let said = words(&engine.talk(&bot, "Say goodbye in three words."));
+    println!("codex: {said}");
+    assert!(!said.contains("bound to provider"), "{said}");
+    let page = engine.page(&bot);
+    let last = page["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((last["author"].as_str(), last["status"].as_str()), (Some("assistant"), Some("completed")), "{last}");
 }
 
 /// Who it is, what it remembers across a new start and a new thread, and that it hears of what the user changes.
@@ -397,6 +446,7 @@ fn knows_nothing_of_the_users_setup(provider: &str, model: &str) {
     for theirs in ["alma-", "xcode-build", "surge", "rtk proxy"] {
         assert!(!lower.contains(theirs), "{theirs} came from the user's own setup: {said}");
     }
+    engine.no_child_has_the_secret();
 }
 
 #[test]
@@ -429,6 +479,9 @@ fn bots_move_to_another_engine_with_all_they_have() {
     let large: Vec<u8> = (0..1_500_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
     std::fs::write(Path::new(&folder).join("notes/large.bin"), &large).unwrap();
     one.post("/v1/channels/commands", json!({"type": "save", "channelId": "team", "draft": {"name": "Team", "members": [{"agentId": bot}], "leadAgentId": bot}}));
+    let shared = a.path().join("data/mochis/group-files/team");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("plan.txt"), "Step one").unwrap();
     one.post("/v1/channels/routines/create", json!({"channelId": "team", "name": "Weekly", "instruction": "Plan.", "timezone": "UTC", "schedule": {"kind": "weekly", "weekday": 1, "time": "04:00"}}));
 
     let order = json!({"agentIds": [bot], "includeFiles": true, "includeSettings": true, "includeHistory": true, "includeChannelMessages": true, "includeServerPreferences": true});
@@ -460,6 +513,8 @@ fn bots_move_to_another_engine_with_all_they_have() {
     let team = groups.as_array().unwrap().iter().find(|g| g["name"] == "Team").unwrap_or_else(|| panic!("{groups}"));
     let weekly = two.post("/v1/channels/routines", json!({"channelId": team["id"]}));
     assert_eq!(weekly[0]["name"], "Weekly", "{weekly}");
+    let plan = b.path().join("data/mochis/group-files").join(team["id"].as_str().unwrap()).join("plan.txt");
+    assert_eq!(std::fs::read_to_string(&plan).unwrap(), "Step one", "the group's files came to its new folder");
     // What was packed is gone from both.
     assert_eq!(std::fs::read_dir(a.path().join("data/mochis/transfers")).map_or(0, |d| d.count()), 0);
     assert_eq!(std::fs::read_dir(b.path().join("data/mochis/transfers")).map_or(0, |d| d.count()), 0);

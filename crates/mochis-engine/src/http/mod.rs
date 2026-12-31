@@ -27,6 +27,7 @@ pub fn router(host: Host) -> Router {
         .merge(sides::router())
         .merge(apps::router())
         .merge(transfer::router())
+        .merge(session::me())
         .fallback(async |method: axum::http::Method, uri: axum::http::Uri| {
             tracing::warn!("Not done yet: {method} {}", uri.path());
             Error::NotYet

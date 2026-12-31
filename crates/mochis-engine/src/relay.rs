@@ -4,7 +4,7 @@ use crate::host::Host;
 use crate::{Result, model::now};
 use cascade_chat::ChatEngineEvent;
 use cascade_chat::contracts::orchestration::{
-    OrchestrationEventBody as Body, OrchestrationMessageRole as Role, OrchestrationThreadActivity as Activity,
+    OrchestrationEventBody as Body, OrchestrationMessageRole as Role, OrchestrationSessionStatus as Status, OrchestrationThreadActivity as Activity,
     OrchestrationThreadActivityTone as Tone,
 };
 use serde_json::json;
@@ -104,8 +104,9 @@ async fn on_side(host: &Host, bot: &str, thread: &str, body: Body) -> Result<()>
     match body {
         Body::ThreadSessionSet(p) => {
             let now = p.session.active_turn_id.map(|t| t.to_string());
+            let failed = p.session.status == Status::Error && now.is_none();
             let before = host.set_thread_turn(thread, bot, now.clone());
-            if before != now {
+            if before != now || failed {
                 host.side_turn(bot, thread, now.is_none()).await?
             }
         }
@@ -129,11 +130,14 @@ async fn in_group(host: &Host, group: &str, bot: &str, thread: &str, body: Body)
     match body {
         Body::ThreadSessionSet(p) => {
             let now = p.session.active_turn_id.map(|t| t.to_string());
+            let failed = p.session.status == Status::Error && now.is_none();
             let before = host.set_thread_turn(thread, bot, now.clone());
             if before.is_some() && before != now
                 && let Some(t) = host.thread(thread).await?
             {
                 host.group_turn_ended(group, bot, &t).await?
+            } else if before.is_none() && failed {
+                host.group_turn_failed(group, bot, p.session.last_error.as_deref().unwrap_or("The bot's tool didn't start."))?
             }
         }
         Body::ThreadActivityAppended(p) if p.activity.kind.ends_with(".requested") => {

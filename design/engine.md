@@ -41,7 +41,7 @@ and talks to over loopback, with the same API. To try it: `cargo build -p mochis
   asks nothing.
 - **Each bot's key says whose it is.** Its tools reach only its own memories, its own tabs, and the apps.
 - **Apps go through the engine.** A sign-in's token stays here and is renewed here; the bots' tools never hold one.
-  Mochis's own tools run without asking; the apps' ask as the bot's limits say.
+  Mochis's memory tools, and the browser tools that only open, read or scroll pages, run without asking. Clicking, typing and pressing keys in the browser, and the apps' tools, ask as the bot's limits say.
 - **One browser for all bots**, with a profile of its own, so a bot stays signed in and the user's own Chrome is left
   alone. It starts with the first page and stops with the last.
 - **A group is threads of its own.** Each bot is told what the others said since it last spoke; a line that starts

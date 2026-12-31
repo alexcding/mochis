@@ -70,8 +70,9 @@ impl AgentGateway for Gateway {
         keys.retain(|_, of| of != thread);
         let key = new_id();
         keys.insert(key.clone(), thread.clone());
-        // Mochis's own tools change only the bot's own notes. The user's apps ask first, as the bot's limits say.
-        let allowed_tools = Self::tools().map(|t| t.name).chain(crate::browser::tools::names()).map(str::to_owned).collect();
+        // Mochis's own tools change only the bot's own notes, and the browser's reading ones only look at pages. What
+        // clicks or types on a page, where the bots may be signed in, and the user's apps, ask as the bot's limits say.
+        let allowed_tools = Self::tools().map(|t| t.name).chain(crate::browser::tools::READING.iter().copied()).map(str::to_owned).collect();
         Some(GatewayConnection { name: NAME.into(), url: self.url.clone(), bearer_token: key, allowed_tools })
     }
 
@@ -93,4 +94,19 @@ impl AgentGateway for Gateway {
 
 fn text_input(properties: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_tools_that_change_nothing_outside_skip_asking() {
+        let gateway = Gateway::new(Arc::new(Store::in_memory().unwrap()), PathBuf::new(), broadcast::channel(1).0, String::new());
+        let allowed = gateway.connection(&ThreadId::new("t"), ProviderKind::ClaudeAgent).unwrap().allowed_tools;
+        assert!(allowed.iter().any(|t| t == "remember") && allowed.iter().any(|t| t == "browser_look"), "{allowed:?}");
+        for asks in ["browser_click", "browser_type", "browser_press"] {
+            assert!(!allowed.iter().any(|t| t == asks), "{asks} acts on signed-in pages");
+        }
+    }
 }

@@ -6,7 +6,7 @@ pub mod oauth;
 use crate::store::Store;
 use crate::model::new_id;
 use crate::{Error, Result};
-use client::{Client, NeedsSignIn};
+use client::{Client, Failed, NeedsSignIn, SessionGone};
 use oauth::Token;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -118,12 +118,22 @@ impl Apps {
         Some(fresh.access)
     }
 
+    /// The apps the bots use: all but those the user turned off.
+    fn used(&self) -> Vec<Value> {
+        self.list().unwrap_or_default().into_iter().filter(|c| c["enabled"] != false).collect()
+    }
+
     async fn connected(&self, config: &Value) -> anyhow::Result<Arc<Live>> {
         let id = config["id"].as_str().unwrap_or_default().to_owned();
-        if let Some(live) = self.live.lock().await.get(&id) {
-            return Ok(live.clone());
+        let known = self.live.lock().await.get(&id).cloned();
+        if let Some(live) = known {
+            if live.client.alive().await {
+                return Ok(live);
+            }
+            // Its program ended: it starts again.
+            self.forget(&id).await;
         }
-        let token = match config["url"].as_str() {
+        let token = match client::url(config) {
             Some(url) => self.token(url).await,
             None => None,
         };
@@ -137,7 +147,7 @@ impl Apps {
     /// Every app's tools, as the bots see them. An app that can't be reached is left out.
     pub async fn tools(&self) -> Vec<Value> {
         let mut all = vec![];
-        for config in self.list().unwrap_or_default() {
+        for config in self.used() {
             let name = config["name"].as_str().unwrap_or("app");
             match self.connected(&config).await {
                 Ok(live) => all.extend(live.tools.iter().map(|t| {
@@ -154,13 +164,27 @@ impl Apps {
 
     /// Passes a bot's call on to its app. None when no app has this tool.
     pub async fn call(&self, tool: &str, arguments: &Value) -> Option<anyhow::Result<Value>> {
-        for config in self.list().unwrap_or_default() {
-            let name = config["name"].as_str().unwrap_or("app");
-            let Ok(live) = self.connected(&config).await else { continue };
-            let Some(theirs) = live.tools.iter().filter_map(|t| t["name"].as_str()).find(|t| exposed(name, t) == tool) else { continue };
-            let called = live.client.call("tools/call", json!({"name": theirs, "arguments": arguments})).await;
-            if called.as_ref().is_err_and(|e| e.is::<NeedsSignIn>()) {
-                self.forget(config["id"].as_str().unwrap_or_default()).await;
+        for config in self.used() {
+            let (name, id) = (config["name"].as_str().unwrap_or("app"), config["id"].as_str().unwrap_or_default());
+            let Ok(mut live) = self.connected(&config).await else { continue };
+            let Some(theirs) = live.tools.iter().filter_map(|t| t["name"].as_str()).find(|t| exposed(name, t) == tool).map(str::to_owned) else { continue };
+            let call = json!({"name": theirs, "arguments": arguments});
+            let mut called = live.client.call("tools/call", call.clone()).await;
+            // A sign-in that ran out, or a session the app forgot, turned the call down before it did anything: on a
+            // new connection, with a renewed sign-in, it is tried once more.
+            if called.as_ref().is_err_and(|e| e.is::<NeedsSignIn>() || e.is::<SessionGone>()) {
+                self.forget(id).await;
+                match self.connected(&config).await {
+                    Ok(again) => {
+                        live = again;
+                        called = live.client.call("tools/call", call).await
+                    }
+                    Err(e) => called = Err(e),
+                }
+            }
+            // Anything else but the app's own answer may have left the connection broken: the next call makes a new one.
+            if called.as_ref().is_err_and(|e| !e.is::<Failed>()) {
+                self.forget(id).await;
             }
             return Some(called);
         }
@@ -193,6 +217,30 @@ mod tests {
         assert!(apps.save(json!({"name": "nothing"})).await.is_err());
         apps.remove(again["id"].as_str().unwrap()).await.unwrap();
         assert!(apps.list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_app_that_ended_starts_again_and_one_turned_off_is_left_out() {
+        let apps = Apps::new(Arc::new(Store::in_memory().unwrap()));
+        let script = r#"while read -r line; do
+            id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+            case "$line" in
+              *initialize*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}\n' "$id" ;;
+              *tools/list*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"once","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+              *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}\n' "$id"; exit 0 ;;
+            esac
+          done"#;
+        let app = apps.save(json!({"name": "Once", "command": "/bin/sh", "args": ["-c", script], "url": "", "enabled": true})).await.unwrap();
+        for _ in 0..2 {
+            assert!(apps.call("once_once", &json!({})).await.unwrap().is_ok(), "it answers, and again after its program ended");
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        let mut off = app.clone();
+        off["enabled"] = json!(false);
+        apps.save(off).await.unwrap();
+        assert!(apps.tools().await.is_empty());
+        assert!(apps.call("once_once", &json!({})).await.is_none());
+        apps.stop().await;
     }
 
     #[tokio::test]

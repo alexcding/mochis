@@ -4,10 +4,17 @@ use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).init();
+fn main() -> Result<()> {
     let config = Config::read(std::env::args().skip(1), |key| std::env::var(key).ok())?;
+    // The secret opens the engine's admin API. The bots, and the apps' programs, start from the engine's own
+    // environment, so it leaves that before any of them can.
+    // SAFETY: no other thread is running yet: the runtime starts below.
+    unsafe { std::env::remove_var("OPENBOT_LOCAL_SERVER_SECRET") };
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(config))
+}
+
+async fn serve(config: Config) -> Result<()> {
+    tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).init();
     let listener = TcpListener::bind("127.0.0.1:0").await.context("no port on this Mac")?;
     let url = format!("http://{}", listener.local_addr()?);
     let host = Host::start(config, &url).await?;

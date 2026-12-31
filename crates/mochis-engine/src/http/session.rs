@@ -26,6 +26,11 @@ async fn login(State(host): State<Host>, Json(login): Json<Login>) -> Result<Jso
     Ok(Json(json!({"sessionToken": host.sign_in(&login.password)?})))
 }
 
+/// Who signed in: the app asks it to see that the engine answers, and that its sign-in still holds.
+pub fn me() -> Router<Host> {
+    Router::new().route("/v1/me", get(async || Json(json!({"username": "owner"}))))
+}
+
 /// Lets in only who signed in.
 pub async fn check(State(host): State<Host>, request: Request, next: Next) -> Result<Response> {
     let token = request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));

@@ -16,7 +16,10 @@ const LOOK: &str = r#"(() => {
     if (!seen(el) || n >= 150) continue;
     n += 1; el.setAttribute('data-mochis', String(n));
     const kind = el.getAttribute('role') || el.tagName.toLowerCase() + (el.type && el.tagName === 'INPUT' ? ':' + el.type : '');
-    const words = (el.innerText || el.value || el.getAttribute('aria-label') || el.placeholder || el.title || el.alt || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    // What is typed into a password, a one-time code or a card is never read: it would go to the model.
+    const secret = el.type === 'password' || /password|one-time-code|cc-/.test(el.autocomplete || '');
+    const value = secret ? (el.value ? '(filled in)' : '') : el.value;
+    const words = (el.innerText || value || el.getAttribute('aria-label') || el.placeholder || el.title || el.alt || '').trim().replace(/\s+/g, ' ').slice(0, 80);
     lines.push(`[${n}] ${kind} ${JSON.stringify(words)}`);
   }
   const text = (document.body ? document.body.innerText : '').replace(/\n{3,}/g, '\n\n').slice(0, 6000);
@@ -33,6 +36,9 @@ const TOOLS: &[(&str, &str, &str)] = &[
     ("browser_back", "Goes back to the page before.", "{}"),
 ];
 
+/// The tools that only read or move around pages, and press, type or send nothing.
+pub const READING: [&str; 4] = ["browser_open", "browser_look", "browser_scroll", "browser_back"];
+
 pub fn names() -> impl Iterator<Item = &'static str> {
     TOOLS.iter().map(|(name, _, _)| *name)
 }
@@ -43,7 +49,7 @@ pub fn list() -> Vec<Value> {
         .map(|(name, about, properties)| {
             let properties: Value = serde_json::from_str(properties).unwrap_or_default();
             let required: Vec<&String> = properties.as_object().map(|p| p.keys().filter(|k| *k != "submit").collect()).unwrap_or_default();
-            let hints = json!({"readOnlyHint": *name == "browser_look", "openWorldHint": true});
+            let hints = json!({"readOnlyHint": READING.contains(name), "openWorldHint": true});
             json!({"name": name, "description": about, "inputSchema": {"type": "object", "properties": properties, "required": required}, "annotations": hints})
         })
         .collect()
@@ -120,14 +126,16 @@ async fn press(conn: &Conn, session: &str, key: &str) -> Result<()> {
 pub async fn run(browser: &Browser, bot: &str, name: &str, input: &Value) -> Result<String> {
     if name == "browser_open" {
         let url = input["url"].as_str().context("Give the page's address.")?;
-        let tab = match browser.display().tabs.into_iter().rev().find(|t| t.owner_agent_id == bot) {
-            Some(tab) => tab.id,
-            None => browser.open(url, Some(bot)).await?.id,
+        // A new tab opens on the page; the bot's own tab goes there. Either way it loads once.
+        let (tab, new) = match browser.display().tabs.into_iter().rev().find(|t| t.owner_agent_id == bot) {
+            Some(tab) => (tab.id, false),
+            None => (browser.open(url, Some(bot)).await?.id, true),
         };
         let (conn, session) = browser.attach(&tab).await?;
         let done = async {
-            let url = super::checked(url)?;
-            conn.call(&session, "Page.navigate", json!({"url": url})).await?;
+            if !new {
+                conn.call(&session, "Page.navigate", json!({"url": super::checked(url)?})).await?;
+            }
             settle(&conn, &session).await;
             look(&conn, &session).await
         }
@@ -187,17 +195,22 @@ mod tests {
     async fn a_bot_fills_in_a_form_and_reads_the_answer() {
         let dir = tempfile::tempdir().unwrap();
         let browser = Browser::new(dir.path(), |_| {});
-        let page = "data:text/html,<input placeholder=Name><button onclick=\"document.body.append('Hello '+document.querySelector('input').value)\">Greet</button>";
+        let page = "data:text/html,<input placeholder=Name><button onclick=\"document.body.append('Hello '+document.querySelector('[placeholder]').value)\">Greet</button>";
         let tab = browser.open("about:blank", Some("bot")).await.unwrap();
         let (conn, session) = browser.attach(&tab.id).await.unwrap();
         conn.call(&session, "Page.navigate", json!({"url": page})).await.unwrap();
         settle(&conn, &session).await;
+        // Chrome won't load a data: page with a password in it, so it comes after.
+        eval(&conn, &session, "document.body.insertAdjacentHTML('afterbegin', '<input type=password>'); document.querySelector('[type=password]').value = 'hunter2'").await.unwrap();
         Browser::detach(&conn, &session).await;
         let seen = run(&browser, "bot", "browser_look", &json!({})).await.unwrap();
-        assert!(seen.contains("[1] input:text \"Name\"") && seen.contains("[2] button \"Greet\""), "{seen}");
-        run(&browser, "bot", "browser_type", &json!({"ref": 1, "text": "Ada"})).await.unwrap();
-        let after = run(&browser, "bot", "browser_click", &json!({"ref": 2})).await.unwrap();
+        assert!(seen.contains("[1] input:password \"(filled in)\"") && !seen.contains("hunter2"), "a password stays out: {seen}");
+        assert!(seen.contains("[2] input:text \"Name\"") && seen.contains("[3] button \"Greet\""), "{seen}");
+        run(&browser, "bot", "browser_type", &json!({"ref": 2, "text": "Ada"})).await.unwrap();
+        let after = run(&browser, "bot", "browser_click", &json!({"ref": 3})).await.unwrap();
         assert!(after.contains("Hello Ada"), "{after}");
+        let other = run(&browser, "other", "browser_open", &json!({"url": "https://example.com"})).await.unwrap();
+        assert!(other.contains("Example Domain"), "a bot with no tab gets a new one, on the page: {other}");
         browser.stop().await;
     }
 }
