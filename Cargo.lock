@@ -129,33 +129,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mochis"
-version = "0.1.4"
-dependencies = [
- "anyhow",
- "block2",
- "chacha20poly1305",
- "chrono",
- "libc",
- "loro",
- "objc2",
- "objc2-app-kit",
- "objc2-core-graphics",
- "objc2-foundation",
- "objc2-web-kit",
- "qrcode",
- "rune",
- "rune-kit",
- "rune-notify",
- "serde",
- "serde_json",
- "sha2",
- "tungstenite",
- "ureq",
- "uuid",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -913,6 +886,33 @@ name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+
+[[package]]
+name = "mochis"
+version = "0.1.4"
+dependencies = [
+ "anyhow",
+ "block2",
+ "chacha20poly1305",
+ "chrono",
+ "libc",
+ "loro",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "objc2-web-kit",
+ "qrcode",
+ "rune",
+ "rune-kit",
+ "rune-notify",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tungstenite",
+ "ureq",
+ "uuid",
+]
 
 [[package]]
 name = "nonmax"
