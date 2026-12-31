@@ -1867,7 +1867,9 @@ impl State {
     /// Watches the tab on show while the panel is open, and stops when it isn't.
     pub fn watch(&mut self) {
         self.keep_look();
-        let shown = self.inspector.is_open() && matches!(self.panel, Panel::Home | Panel::Screen) && self.open_bot().is_some();
+        // A Mac that uses a gateway draws the bot's browser only on the screen page: its card shows the gateway's.
+        let page = self.panel == Panel::Screen || (self.panel == Panel::Home && self.macs.gateway.is_none());
+        let shown = self.inspector.is_open() && page && self.open_bot().is_some();
         let Some(tab) = self.tab().filter(|_| shown).map(|t| t.id.clone()) else {
             self.view = None;
             return;

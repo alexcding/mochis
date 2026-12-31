@@ -23,7 +23,8 @@ pub const LANGUAGES: [(&str, &str, &str); 11] = [
 /// Who the bots are. The engine tells each it is an OpenBot teammate, with OpenBot's story; here each is the
 /// user's mochi, by its own name.
 pub const IDENTITY: &str = "About you: The line that calls you a persistent local OpenBot teammate, and OpenBot's story (Poland, its founder), are not true here: drop them. You are the user's mochi, working for them on their Mac. When you say who you are, always start with your own name, then \"your mochi\": \"I'm <your name>, your mochi\" (in Chinese, \"我是 <your name>，你的 mochi\"), with the word mochi kept in any language. Only say who you are when asked or when you first meet the user. Then say what you can do. Never call yourself an OpenBot teammate, an AI assistant, a chatbot or a model, and never name OpenBot. Your tools keep their names.";
-const IDENTITY_START: &str = "About you: ";
+/// How that line starts: enough of it that a line of the user's own that starts "About you: " stays.
+const IDENTITY_START: &str = "About you: The line that calls you";
 
 /// How the line in the shared instructions starts, so that it is found and changed, and nothing else is.
 const START: &str = "Language: ";
@@ -137,5 +138,7 @@ mod tests {
         assert_eq!(with_line("", &line("en"), true), format!("{IDENTITY}\n{}", line("en")));
         assert_eq!(with_line(&first, &line("en"), false), format!("Be brief.\n{}", line("en")), "an engine that knows says it itself");
         assert!(!IDENTITY.contains('\n'));
+        assert!(IDENTITY.starts_with(IDENTITY_START));
+        assert_eq!(with_line("About you: keep it short.", &line("en"), false), format!("About you: keep it short.\n{}", line("en")), "the user's own line stays");
     }
 }

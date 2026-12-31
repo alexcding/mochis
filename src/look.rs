@@ -134,7 +134,10 @@ impl Look {
 
 impl Drop for Look {
     fn drop(&mut self) {
-        self.listen_for_option(false)
+        self.listen_for_option(false);
+        // The session's thread keeps the surface, and so the observer and its sender: let it go, so that with this
+        // look's own sender gone the thread sees the look closed and ends the stream.
+        self.surface.set_observer(std::sync::Arc::new(|_| {}));
     }
 }
 
@@ -495,6 +498,24 @@ impl State {
 mod tests {
     use super::*;
     use rune::Mods;
+
+    #[test]
+    fn a_closed_look_lets_its_session_go() {
+        // As in open: the observer holds a sender, and the session's thread a clone of the surface.
+        let (give, take) = channel::<Value>();
+        let surface = rune::NativeSurface::new();
+        let acks = give.clone();
+        surface.set_observer(std::sync::Arc::new(move |_| {
+            acks.send(Value::Null).ok();
+        }));
+        let kept = surface.clone();
+        drop(give);
+        assert_eq!(take.try_recv(), Err(TryRecvError::Empty), "the observer still holds a sender");
+        // What Drop for Look does.
+        surface.set_observer(std::sync::Arc::new(|_| {}));
+        assert_eq!(take.try_recv(), Err(TryRecvError::Disconnected), "so the session's thread ends");
+        drop(kept);
+    }
 
     #[test]
     fn keys_go_as_the_helper_names_them() {
