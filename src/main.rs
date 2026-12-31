@@ -1361,7 +1361,8 @@ mod tests {
     fn the_bots_talk_in_the_language_picked() {
         let mut window = live_window();
         let rules = |w: &Runtime<State>| w.state.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/admin/host/shared-instructions", serde_json::json!({})).unwrap();
-        let mac = language::line(language::system());
+        // OpenBot's bots are also told who they are, on the line before.
+        let mac = format!("{}\n{}", language::IDENTITY, language::line(language::system()));
         wait(&mut window, "the Mac's language is told", |s| s.link.as_ref().unwrap().api.post::<serde_json::Value>("/v1/admin/host/shared-instructions", serde_json::json!({})).is_ok_and(|r| r["rules"].as_str() == Some(mac.as_str())));
         window.update(|s, _| s.set_language("fr"));
         wait(&mut window, "French is told", |s| {

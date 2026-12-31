@@ -88,6 +88,11 @@ impl Api {
         &self.secret
     }
 
+    /// Whether the engine's bots know who they are. OpenBot's have to be told that they are mochis.
+    pub fn knows_mochis(&self) -> bool {
+        self.capabilities.iter().any(|c| c == "own-identity-v1")
+    }
+
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.request("GET", path, None)
     }
