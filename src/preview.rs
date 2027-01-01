@@ -13,7 +13,7 @@ pub const SCENES: &[Scene] = &[
     ("pictures", pictures),
     ("picture-large", |s| {
         pictures(s);
-        let item = |id: &str, name: &str| crate::pictures::Item { name: name.into(), source: crate::pictures::Source::Attachment { id: id.into(), size: 0 } };
+        let item = |id: &str, name: &str| crate::pictures::Item { name: name.into(), source: crate::pictures::Source::Attachment { id: id.into(), size: 0 }, size: [0, 0] };
         s.viewing = Some(crate::pictures::Viewing { items: vec![item("tall", "poster.png"), item("wide", "view.jpg"), item("coming", "map.png")], at: 1, whole: None })
     }),
     ("waiting", waiting),
@@ -471,16 +471,17 @@ fn pictures(s: &mut State) {
         {"id": "p2", "author": "assistant", "itemType": "agentMessage", "status": "completed", "createdAt": ago(2),
          "text": "Lovely. I made a poster from it, and put the booking in a PDF.",
          "attachments": [
-            {"id": "tall", "name": "poster.png", "mimeType": "image/png", "previewKind": "image"},
+            {"id": "tall", "name": "poster.png", "mimeType": "image/png", "previewKind": "image", "width": 1000, "height": 1500},
             {"id": "pdf", "name": "booking.pdf", "mimeType": "application/pdf", "previewKind": "pdf"},
             {"id": "coming", "name": "map.png", "mimeType": "image/png", "previewKind": "image", "width": 800, "height": 400}]},
     ])));
     s.pictures.put("wide", sky(1600, 1000));
-    s.pictures.put("tall", sky(600, 900));
+    // Its preview is smaller than the picture, as the engine's are.
+    s.pictures.put("tall", sky(400, 600));
 }
 
 /// A made-up picture: a sky going from blue to orange, with a dark hill.
-fn sky(width: u32, height: u32) -> rune::Pixels {
+pub fn sky(width: u32, height: u32) -> rune::Pixels {
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
         let t = y as f32 / height as f32;

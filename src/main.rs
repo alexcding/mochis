@@ -488,6 +488,20 @@ mod tests {
     }
 
     #[test]
+    fn a_large_picture_has_its_size_before_it_comes() {
+        let mut window = window("pictures", false);
+        window.click("picture-tall");
+        window.frame(0.016);
+        let size = |window: &Runtime<State>| window.elements().into_iter().find(|e| e.key.as_deref() == Some("picture-large")).map(|e| (e.rect[2].round(), e.rect[3].round()));
+        let before = size(&window);
+        // As tall as there is room for, though its 600 point tall preview would fit.
+        assert_eq!(before.map(|(_, h)| h), Some(640.0));
+        window.update(|s, _| s.viewing.as_mut().unwrap().whole = Some((preview::sky(1000, 1500), [1000, 1500])));
+        window.frame(0.016);
+        assert_eq!(size(&window), before);
+    }
+
+    #[test]
     fn picking_a_face_changes_the_form() {
         let mut window = window("new-bot", true);
         window.click("shape-goma");

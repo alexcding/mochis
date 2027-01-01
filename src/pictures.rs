@@ -20,6 +20,7 @@ const SMALL: u32 = 256;
 const WHOLE: u64 = 20 << 20;
 
 /// What a picture is, and its size, once it is here.
+/// A picture as it is drawn, and how large the picture itself is, which its pixels may be smaller than.
 pub type Shown = (Pixels, [u32; 2]);
 
 enum Picture {
@@ -121,15 +122,16 @@ fn read_file(path: &Path) -> Result<Vec<u8>> {
     Ok(std::fs::read(path)?)
 }
 
-/// A file's picture, made small: halved until it is no more than twice as large as it is kept.
+/// A file's picture, made small: halved until it is no more than twice as large as it is kept. The size is the
+/// file's own, so that it can be shown large at once at the size it will have.
 fn read_small(path: &Path) -> Result<Shown> {
     let image = ImageCache::new(Arc::new(|| {})).load(read_file(path)?);
-    image.wait().map_err(|e| anyhow::anyhow!("{e}")).context("The picture couldn't be read")?;
+    let size = image.wait().map_err(|e| anyhow::anyhow!("{e}")).context("The picture couldn't be read")?;
     let (mut w, mut h, mut rgba) = image.to_rgba().context("The picture has no pixels")?;
     while w.max(h) > SMALL * 2 && w > 1 && h > 1 {
         (rgba, w, h) = half(&rgba, w, h)
     }
-    Ok((Pixels::from_rgba(w, h, rgba), [w, h]))
+    Ok((Pixels::from_rgba(w, h, rgba), size))
 }
 
 /// Each 2×2 square made one pixel, their average.
@@ -181,6 +183,8 @@ pub enum Source {
 pub struct Item {
     pub name: String,
     pub source: Source,
+    /// How large the picture is, when that is known before it comes, as the engine says of an attachment.
+    pub size: [u32; 2],
 }
 
 impl Item {
@@ -190,6 +194,11 @@ impl Item {
             Source::Attachment { id, .. } => s.pictures.attachment(s, id),
             Source::File(path, changed) => s.pictures.file(s, path, *changed),
         }
+    }
+
+    /// How large it is: as it was said to be, or as its small picture shows, or unknown.
+    pub fn size(&self, small: Option<&Shown>) -> [u32; 2] {
+        if self.size[0] > 0 && self.size[1] > 0 { self.size } else { small.map_or([0, 0], |(_, size)| *size) }
     }
 }
 
@@ -387,7 +396,8 @@ mod tests {
         bmp.resize(size, 128);
         std::fs::write(folder.join("big.bmp"), bmp).unwrap();
         let (pixels, [sw, sh]) = read_small(&folder.join("big.bmp")).unwrap();
-        assert_eq!(([sw, sh], pixels.size()), ([275, 175], (275, 175)));
+        // Drawn from fewer pixels, at the size of the file.
+        assert_eq!(([sw, sh], pixels.size()), ([1100, 700], (275, 175)));
         std::fs::remove_dir_all(&folder).ok();
     }
 

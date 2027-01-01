@@ -652,12 +652,14 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
         .child(button("picture-close", &glyphs::CLOSE, "Close", |s| s.viewing = None));
     let strip = if count > 1 { 64.0 } else { 0.0 };
     let (room_w, room_h) = ((window.0 - 160.0).max(200.0), (window.1 - 60.0 - 40.0 - strip - 96.0).max(160.0));
-    let shown = viewing.whole.clone().or_else(|| item.small(s));
-    let [w, h] = shown.as_ref().map_or([0, 0], |(_, size)| *size);
+    // It has the size of the whole picture from the start, so that it only gets sharper when that comes.
+    let small = item.small(s);
+    let [w, h] = item.size(viewing.whole.as_ref().or(small.as_ref()));
+    let shown = viewing.whole.clone().or(small);
     let (width, height) = fit_in(w as f32, h as f32, room_w, room_h);
     let picture = el().key("picture-large").size(width, height).radius(16.0);
     let picture = match &shown {
-        Some((pixels, _)) => outline(picture.pixels(pixels), 16.0, 0.5, k.c.border_muted),
+        Some((pixels, _)) => outline(picture.pixels_fit(pixels, rune::SurfaceFit::Fill), 16.0, 0.5, k.c.border_muted),
         None => picture.fill(k.c.layer_02),
     };
     let caption = if count > 1 { format!("{} · {} / {count}", item.name, at + 1) } else { item.name.clone() };
@@ -710,7 +712,7 @@ pub fn outline(picture: El, radius: f32, width: f32, color: Color) -> El {
 fn attachments(s: &State, k: &Kit, m: &Message, mine: bool) -> Vec<El> {
     use crate::pictures::{Item, Source, TALL, tile_width};
     let (pictures, others): (Vec<&Attachment>, Vec<&Attachment>) = m.attachments.iter().partition(|a| a.preview_kind == "image");
-    let items: Vec<Item> = pictures.iter().map(|a| Item { name: a.name.clone(), source: Source::Attachment { id: a.id.clone(), size: a.size } }).collect();
+    let items: Vec<Item> = pictures.iter().map(|a| Item { name: a.name.clone(), source: Source::Attachment { id: a.id.clone(), size: a.size }, size: [a.width, a.height] }).collect();
     let tiles: Vec<El> = pictures
         .iter()
         .enumerate()

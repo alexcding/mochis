@@ -660,7 +660,7 @@ fn file_here(s: &State, f: &File) -> Option<std::path::PathBuf> {
 /// A picture file that is on this Mac, to show in the window.
 fn picture_here(s: &State, f: &File) -> Option<crate::pictures::Item> {
     PICTURES.contains(&extension(&f.name).as_str()).then_some(())?;
-    Some(crate::pictures::Item { name: f.name.clone(), source: crate::pictures::Source::File(file_here(s, f)?, f.changed) })
+    Some(crate::pictures::Item { name: f.name.clone(), source: crate::pictures::Source::File(file_here(s, f)?, f.changed), size: [0, 0] })
 }
 
 /// Opens a file: a picture in the window, anything else in its own app.
