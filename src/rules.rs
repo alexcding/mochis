@@ -133,6 +133,11 @@ impl Rule {
 
 /// Whether the rules let the bot go ahead without the user.
 pub fn allow(rules: &[Rule], a: &Approval) -> bool {
+    use crate::relocate::now;
+    // The paths of the Mac that asks, and those kept here, as they are now: either may have moved its folder.
+    let a = &Approval { command: now(&a.command), cwd: now(&a.cwd), grant_root: now(&a.grant_root), ..a.clone() };
+    let rules: Vec<Rule> = rules.iter().map(|r| Rule { words: now(&r.words), only_in: r.only_in.as_deref().map(now), ..r.clone() }).collect();
+    let rules = &rules[..];
     let mine = || rules.iter().filter(|r| r.bot.is_empty() || r.bot == a.bot_id);
     mine().any(|r| !r.ask && r.allows(a)) && !mine().any(|r| r.ask && r.mentions(a))
 }
@@ -162,6 +167,17 @@ mod tests {
     }
     fn always(words: &str) -> Rule {
         Rule { ask: true, words: words.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_folder_is_the_same_before_and_after_it_moved() {
+        let (old, new) = ("/Users/a/Library/Application Support/Bots/agents/x", "/Users/a/Library/Application Support/Mochis/agents/x");
+        let folder = |path: &str| Rule { kind: Kind::Folder, words: path.into(), ..Default::default() };
+        // Kept here before the gateway moved its folder, or after, with the gateway not yet moved.
+        assert!(allow(&[folder(old)], &write(&format!("{new}/plan.md"))));
+        assert!(allow(&[folder(new)], &write(&format!("{old}/plan.md"))));
+        let here = Rule { words: "make".into(), only_in: Some(new.into()), ..Default::default() };
+        assert!(allow(&[here], &Approval { cwd: old.into(), ..run("make") }));
     }
 
     #[test]

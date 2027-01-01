@@ -257,8 +257,9 @@ fn rename(prefs: &mut Prefs, moved: &Moved) {
     }
     let lists = [&mut prefs.pinned, &mut prefs.hidden, &mut prefs.marked, &mut prefs.unsuggested, &mut prefs.muted];
     lists.into_iter().flatten().chain(prefs.sections.iter_mut().flat_map(|s| &mut s.chats)).for_each(new);
+    let folders: Vec<(String, String)> = moved.folders.iter().map(|(old, new)| (crate::relocate::now(old), crate::relocate::now(new))).collect();
     for path in &mut prefs.starred {
-        if let Some((rest, new)) = moved.folders.iter().find_map(|(old, new)| Some((Path::new(path).strip_prefix(old).ok()?.to_owned(), new))) {
+        if let Some((rest, new)) = folders.iter().find_map(|(old, new)| Some((Path::new(path).strip_prefix(old).ok()?.to_owned(), new))) {
             *path = Path::new(new).join(rest).to_string_lossy().into_owned()
         }
     }
@@ -269,8 +270,9 @@ fn rename_rule(rule: &mut Rule, moved: &Moved) {
         rule.bot.clone_from(new)
     }
     for text in [Some(&mut rule.words), rule.only_in.as_mut()].into_iter().flatten() {
+        *text = crate::relocate::now(text);
         for (old, new) in moved.folders.iter().filter(|(old, _)| !old.is_empty()) {
-            *text = text.replace(old, new)
+            *text = text.replace(&crate::relocate::now(old), &crate::relocate::now(new))
         }
     }
 }

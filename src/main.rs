@@ -523,7 +523,6 @@ mod tests {
             window.frame(0.016);
         }
         assert!(window.state.viewing.is_some());
-        assert!(window.state.viewing.is_some());
         // It is where it was as soon as the picture closes, with Escape or the button.
         window.key(rune::Key::Escape.into());
         window.frame(0.016);
@@ -539,9 +538,66 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_at_its_end_follows_what_came_under_a_picture() {
+        let mut window = window("pictures", false);
+        let more = |window: &mut Runtime<State>, from: usize| {
+            window.update(move |s, _| {
+                let newer: Vec<_> = (from..from + 20).map(|n| types::Message { id: format!("newer-{n}"), ..s.page.messages[0].clone() }).collect();
+                s.page.messages.extend(newer);
+            });
+            for _ in 0..30 {
+                window.frame(0.016);
+            }
+        };
+        more(&mut window, 0);
+        assert!(!window.state.away);
+        let item = crate::pictures::Item { name: "a.png".into(), source: crate::pictures::Source::Attachment { id: "tall".into(), size: 1 }, size: [10, 10] };
+        window.update(move |s, _| s.view_pictures(vec![item], 0));
+        window.frame(0.016);
+        // Replies come while it is open.
+        more(&mut window, 20);
+        window.key(rune::Key::Escape.into());
+        for _ in 0..30 {
+            window.frame(0.016);
+        }
+        assert!(window.state.viewing.is_none());
+        assert!(!window.state.away && window.find("latest").is_none(), "the chat stayed above what came");
+        // And it goes on following.
+        more(&mut window, 40);
+        assert!(!window.state.away);
+    }
+
+    #[test]
+    fn tab_stays_in_a_picture() {
+        let rect = |window: &Runtime<State>| window.elements().into_iter().find(|e| e.key.as_deref() == Some("picture-large")).map(|e| e.rect);
+        let mut window = window("picture-large", false);
+        window.frame(0.016);
+        // It comes at its size, with nothing growing into it.
+        let at_once = rect(&window);
+        for _ in 0..30 {
+            window.frame(0.016);
+        }
+        assert!(at_once.is_some() && rect(&window) == at_once);
+        for _ in 0..8 {
+            window.key(rune::Key::Tab.into());
+            window.frame(0.016);
+            let key = window.presented_focus_key().unwrap_or_default().to_owned();
+            assert!(["pictures", "picture-download", "picture-close"].contains(&key.as_str()) || key.starts_with("picture-thumb-"), "focus went to {key}");
+        }
+        window.key(rune::Key::Escape.into());
+        window.frame(0.016);
+        assert!(window.state.viewing.is_none());
+    }
+
+    #[test]
     fn going_elsewhere_closes_a_picture() {
         let mut window = window("picture-large", false);
         window.update(|s, _| s.show(crate::state::Chat::Bot("g".into())));
+        window.frame(0.016);
+        assert!(window.state.viewing.is_none() && window.find("picture-large").is_none());
+        // And Settings, from the menu bar's icon too, comes over it.
+        let mut window = crate::tests::window("picture-large", false);
+        window.update(|s, _| s.open_settings(Pane::General));
         window.frame(0.016);
         assert!(window.state.viewing.is_none() && window.find("picture-large").is_none());
     }

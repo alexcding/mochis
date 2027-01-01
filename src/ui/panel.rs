@@ -613,7 +613,8 @@ pub fn show_file(s: &mut State, tx: &mut rune::Tx, path: &std::path::Path, open:
 /// The files in the bot's folder, starred ones first.
 fn library(s: &State, k: &Kit, bot: &Bot, layer: &mut Vec<El>) -> El {
     let words = s.file_search.text.trim().to_lowercase();
-    let starred = |f: &File| s.prefs.starred.iter().any(|p| **p == *f.path.to_string_lossy());
+    // What is kept here names folders as they are now, and so does what is compared with it.
+    let starred = |f: &File| s.prefs.starred.contains(&crate::relocate::now(&f.path.to_string_lossy()));
     let found = s.files.iter().filter(|f| f.name.to_lowercase().contains(&words));
     let (first, rest): (Vec<_>, Vec<_>) = found.partition(|f| starred(f));
     let rows: Vec<El> = first.into_iter().chain(rest).take(100).map(|f| file(s, k, f, starred(f), layer)).collect();
@@ -657,10 +658,13 @@ fn file_here(s: &State, f: &File) -> Option<std::path::PathBuf> {
     if s.is_gateway() { Some(f.path.clone()) } else { s.shared(&f.path) }
 }
 
-/// A picture file that is on this Mac, to show in the window.
+/// A picture file that is on this Mac, to show in the window. It is known by when it changed here, as a copy
+/// kept the same may not have its new version yet when the gateway says it changed.
 fn picture_here(s: &State, f: &File) -> Option<crate::pictures::Item> {
     PICTURES.contains(&extension(&f.name).as_str()).then_some(())?;
-    Some(crate::pictures::Item { name: f.name.clone(), source: crate::pictures::Source::File(file_here(s, f)?, f.changed), size: [0, 0] })
+    let here = file_here(s, f)?;
+    let changed = std::fs::metadata(&here).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i64);
+    Some(crate::pictures::Item { name: f.name.clone(), source: crate::pictures::Source::File(here, changed), size: [0, 0] })
 }
 
 /// Opens a file: a picture in the window, anything else in its own app.
@@ -699,8 +703,8 @@ fn file_items(s: &State, k: &Kit, f: &File, menu: Menu) -> Menu {
             let trashed = tx.trash_paths([&here], move |s: &mut State, done, _| match done {
                 Ok(()) => {
                     s.files.retain(|f| f.path != gone);
-                    let path = gone.to_string_lossy();
-                    if s.prefs.starred.iter().any(|p| **p == *path) {
+                    let path = crate::relocate::now(&gone.to_string_lossy());
+                    if s.prefs.starred.contains(&path) {
                         crate::prefs::toggle(&mut s.prefs.starred, &path);
                         s.save_prefs()
                     }
@@ -727,7 +731,7 @@ fn file_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
 fn file(s: &State, k: &Kit, f: &File, starred: bool, layer: &mut Vec<El>) -> El {
     let path = f.path.to_string_lossy().into_owned();
     let picture = picture_here(s, f);
-    let lead = match picture.as_ref().map(|item| (item.small(s), matches!(&item.source, crate::pictures::Source::File(here, _) if s.pictures.file_failed(here, f.changed)))) {
+    let lead = match picture.as_ref().map(|item| (item.small(s), matches!(&item.source, crate::pictures::Source::File(here, changed) if s.pictures.file_failed(here, *changed)))) {
         Some((Some((pixels, _)), _)) => super::chat::outline(el().size(24.0, 24.0).radius(6.0).pixels_fit(&pixels, rune::SurfaceFit::Fill), 6.0, 0.5, k.c.border_muted),
         Some((None, false)) => el().size(24.0, 24.0).radius(6.0).fill(k.c.layer_02),
         // One that can't be drawn is a file like any other.
@@ -746,7 +750,7 @@ fn file(s: &State, k: &Kit, f: &File, starred: bool, layer: &mut Vec<El>) -> El 
     let menu = file_items(s, k, f, menu).build(&super::theme::menu(k), layer);
     let shown = |el: El| if is_open { el } else { el.group_opacity(0.0, 1.0) };
     let mark = small(if starred { &super::STARRED } else { &super::STAR }, if starred { "Remove star" } else { "Star" }, move |s| {
-        crate::prefs::toggle(&mut s.prefs.starred, &star);
+        crate::prefs::toggle(&mut s.prefs.starred, &crate::relocate::now(&star));
         s.save_prefs()
     }, k);
     row()

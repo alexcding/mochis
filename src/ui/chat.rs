@@ -650,7 +650,7 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
         .child(rune::icon(&glyphs::FILE_IMAGE, 18.0).color(k.c.icon_muted))
         .child(label(&item.name, k.ty.ui_medium, k.c.text_base).truncate().grow(1.0).min_w(0.0))
         .child(button("picture-download", &super::DOWNLOAD, "Download", |s, _| s.download_picture()))
-        .child(button("picture-close", &glyphs::CLOSE, "Close", |s, _| s.viewing = None));
+        .child(button("picture-close", &glyphs::CLOSE, "Close", |s, tx| s.close_pictures(tx)));
     // It fills the window but for a thin edge, the bar at the top, and its name and the others under it.
     let strip = if count > 1 { 68.0 } else { 0.0 };
     let (room_w, room_h) = ((window.0 - 48.0).max(200.0), (window.1 - 60.0 - 24.0 - 38.0 - strip - 24.0).max(160.0));
@@ -696,10 +696,12 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
         .on_press(|_: &mut State| {})
         .on_wheel(|_: &mut State, _, _| true)
         .focusable(true)
+        // Tab goes round what is in it, and not to the chat it hides.
+        .modal_trap()
         // Before the arrows move the focus, as they would otherwise.
-        .on_key_preview(|s: &mut State, event, _| {
+        .on_key_preview(|s: &mut State, event, tx| {
             match event.key {
-                rune::Key::Escape => s.viewing = None,
+                rune::Key::Escape => s.close_pictures(tx),
                 rune::Key::Left => s.step_picture(-1),
                 rune::Key::Right => s.step_picture(1),
                 _ => return false,

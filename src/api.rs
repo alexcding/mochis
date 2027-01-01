@@ -63,6 +63,11 @@ impl std::fmt::Display for Unreachable {
 }
 
 impl Api {
+    /// Whether this talks to the same engine, signed in the same way, as `other`.
+    pub fn same(&self, other: &Self) -> bool {
+        (&self.base, &self.token, self.kept.is_some()) == (&other.base, &other.token, other.kept.is_some())
+    }
+
     pub fn connect(url: &str, secret: &str) -> Result<Self> {
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
@@ -150,10 +155,12 @@ impl Api {
     }
 
     fn answer(&self, method: &str, path: &str, mime: &str, body: Vec<u8>, patience: Option<Duration>) -> Result<Vec<u8>> {
+        // What only reads: a GET, and a group's messages, which are asked for with a POST.
+        let reads = method == "GET" || path == "/v1/channels/read";
         if let Some(kept) = &self.kept {
             let asked = serde_json::from_slice(&body).unwrap_or_default();
             return match kept.read(path, &asked) {
-                Some(answer) if method == "GET" || path == "/v1/channels/read" => Ok(answer),
+                Some(answer) if reads => Ok(answer),
                 _ if method == "GET" => Err(Missing.into()),
                 _ => bail!("{} is away. This works again once it is back.", kept.name),
             };
@@ -185,17 +192,19 @@ impl Api {
         let response = match send() {
             // A connection that was kept for the next request may have just been closed. Reading
             // again does no harm, while a change could be made twice, so only reads are tried again.
-            Err(_) if method == "GET" => {
+            // One that took too long would take as long again.
+            Err(e) if reads && !matches!(e, ureq::Error::Timeout(_)) => {
                 std::thread::sleep(Duration::from_millis(300));
                 send()
             }
             answer => answer,
         };
-        // A read that didn't come is read again once the link is back, so it needn't be told. A change that
-        // didn't go through is, as nothing makes it again.
-        let mut response = if method == "GET" { response.context(Unreachable)? } else { response.context(Unreachable.to_string())? };
+        // A read that didn't come is read again, so it needn't be told. A change that didn't go through is,
+        // as nothing makes it again. So is one whose answer broke off, as it may have been made.
+        let unreachable = |e: anyhow::Error| if reads { e.context(Unreachable) } else { e.context(Unreachable.to_string()) };
+        let mut response = response.map_err(|e| unreachable(e.into()))?;
         let status = response.status();
-        let bytes = response.body_mut().with_config().limit(64 << 20).read_to_vec()?;
+        let bytes = response.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| unreachable(e.into()))?;
         if !status.is_success() {
             let why = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v["error"].as_str().map(str::to_owned));
             let why = why.unwrap_or_else(|| format!("The engine refused this ({}).", status.as_u16()));
@@ -262,7 +271,8 @@ mod tests {
         assert_eq!(super::encode("a b/ç.txt"), "a%20b%2F%C3%A7.txt");
     }
 
-    /// An engine that lets the window sign in, then drops every connection without answering.
+    /// An engine that lets the window sign in, then drops every connection without answering, or part way
+    /// through an answer to `/v1/half`.
     fn dropping() -> super::Api {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -286,6 +296,10 @@ mod tests {
                 let body = match first.split(' ').nth(1).unwrap_or_default() {
                     "/v1/compatibility" => br#"{"appVersion": "1", "capabilities": []}"#.to_vec(),
                     "/v1/auth/login" => br#"{"sessionToken": "t"}"#.to_vec(),
+                    "/v1/half" => {
+                        write!(to, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n[1, ").unwrap();
+                        continue;
+                    }
                     _ => continue,
                 };
                 write!(to, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
@@ -301,6 +315,11 @@ mod tests {
         // A read is read again once the link is back.
         let read = api.get::<serde_json::Value>("/v1/bots").unwrap_err();
         assert!(read.is::<super::Unreachable>(), "{read:#}");
+        // So is one that broke off, and a group's messages, which are read with a POST.
+        let half = api.get::<serde_json::Value>("/v1/half").unwrap_err();
+        assert!(half.is::<super::Unreachable>(), "{half:#}");
+        let channel = api.post::<serde_json::Value>("/v1/channels/read", serde_json::json!({"channelId": "c"})).unwrap_err();
+        assert!(channel.is::<super::Unreachable>(), "{channel:#}");
         // A change isn't made again, so it is told, in the same words.
         let change = api.send("POST", "/v1/bots", Some(serde_json::json!({"name": "Ada"}))).unwrap_err();
         assert!(!change.is::<super::Unreachable>() && format!("{change:#}").starts_with("The engine didn't answer"), "{change:#}");

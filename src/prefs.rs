@@ -102,6 +102,7 @@ impl Layout {
         prefs.sections = sections;
         (prefs.pinned, prefs.hidden, prefs.marked) = (self.pinned, self.hidden, self.marked);
         (prefs.starred, prefs.unsuggested, prefs.origins) = (self.starred, self.unsuggested, self.origins);
+        prefs.now();
     }
 
     /// What `mine` changed since `base`, made to `theirs` as well, so that a change made on two Macs at once
@@ -150,7 +151,21 @@ fn merged<T: Clone + PartialEq>(base: &[T], mine: &[T], theirs: &[T]) -> Vec<T> 
 impl Prefs {
     /// Reads the saved choices. A missing or damaged file gives the usual ones.
     pub fn read(file: &Path) -> Self {
-        std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        let mut prefs: Self = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        prefs.now();
+        prefs
+    }
+
+    /// Its paths as they are now, though they were kept from before a folder moved, here or on the gateway.
+    pub fn now(&mut self) {
+        use crate::relocate::now;
+        for path in &mut self.starred {
+            *path = now(path)
+        }
+        for rule in &mut self.rules {
+            rule.words = now(&rule.words);
+            rule.only_in = rule.only_in.as_deref().map(now);
+        }
     }
 
     pub fn write(&self, file: &Path) -> std::io::Result<()> {

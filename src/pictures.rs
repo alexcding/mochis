@@ -30,7 +30,8 @@ pub type Shown = (Pixels, [u32; 2]);
 enum Picture {
     Coming,
     Here(Pixels, [u32; 2]),
-    Missing(Instant),
+    /// When it didn't come, to ask again later; or never, for a file that can't be shown as it is now.
+    Missing(Option<Instant>),
 }
 
 /// Kept by attachment, which never changes, or by file and the time it changed. The view asks for them as it
@@ -76,10 +77,16 @@ impl Pictures {
         self.want(id, link.map(|l| l.app.clone()), move || preview(&api.context("No engine")?, &id_))
     }
 
-    /// A small picture of a file on this Mac, once it has been read.
+    /// A small picture of a file on this Mac, once it has been read. `changed` is when the file here changed,
+    /// so a new version is read again.
     pub fn file(&self, s: &State, path: &Path, changed: i64) -> Option<Shown> {
         let path_ = path.to_owned();
         self.want(&format!("file:{changed}:{}", path.display()), s.app.clone(), move || read_small(&path_))
+    }
+
+    /// Lets every attachment that didn't come be asked for again, as when the link is back.
+    pub fn ask_again(&self) {
+        lock(&self.0).all.retain(|key, picture| key.starts_with("file:") || !matches!(picture, Picture::Missing(_)))
     }
 
     fn want(&self, key: &str, app: Option<AppHandle<State>>, load: impl FnOnce() -> Result<Shown> + Send + 'static) -> Option<Shown> {
@@ -91,7 +98,8 @@ impl Pictures {
                 return shown;
             }
             Some(Picture::Coming) => return None,
-            Some(Picture::Missing(at)) if at.elapsed() < AGAIN => return None,
+            Some(Picture::Missing(None)) => return None,
+            Some(Picture::Missing(Some(at))) if at.elapsed() < AGAIN => return None,
             _ => {}
         }
         let app = app?;
@@ -102,11 +110,20 @@ impl Pictures {
             if let Err(e) = &picture {
                 eprintln!("A picture didn't come. {e:#}")
             }
+            // A file that can't be shown stays so until it changes. An attachment is asked for again in a while,
+            // so the window is drawn then, though nothing else changes.
+            let again = picture.is_err() && !key.starts_with("file:");
+            let later = app.clone();
             app.update(move |s: &mut State, tx: &mut rune::Tx| {
                 let now = Instant::now();
-                lock(&s.pictures.0).arrived(key, picture.map_or_else(|_| Picture::Missing(now), |(pixels, size)| Picture::Here(pixels, size)), now);
+                let missing = Picture::Missing(again.then_some(now));
+                lock(&s.pictures.0).arrived(key, picture.map_or(missing, |(pixels, size)| Picture::Here(pixels, size)), now);
                 tx.instant()
-            })
+            });
+            if again {
+                std::thread::sleep(AGAIN);
+                later.update(|_: &mut State, tx: &mut rune::Tx| tx.instant())
+            }
         });
         None
     }
@@ -247,6 +264,8 @@ pub struct Viewing {
     pub items: Vec<Item>,
     pub at: usize,
     pub whole: Option<Shown>,
+    /// The chat under it, when it was at its end: it goes back there, to follow what came meanwhile.
+    pub follow: Option<String>,
 }
 
 impl Viewing {
@@ -261,8 +280,16 @@ impl State {
             return;
         }
         self.menu = None;
-        self.viewing = Some(Viewing { at: at.min(items.len() - 1), items, whole: None });
+        let follow = (!self.away).then(|| format!("list-{}", self.open.as_ref().map_or("", crate::state::Chat::id)));
+        self.viewing = Some(Viewing { at: at.min(items.len() - 1), items, whole: None, follow });
         self.load_whole()
+    }
+
+    /// Closes the pictures. The chat doesn't follow its end while they cover it, so it goes there now if it was.
+    pub fn close_pictures(&mut self, tx: &mut rune::Tx) {
+        if let Some(Viewing { follow: Some(list), .. }) = self.viewing.take() {
+            tx.scroll_to_instant(list, 0.0, f32::MAX)
+        }
     }
 
     /// The next picture, or the one before, going round.
@@ -291,8 +318,11 @@ impl State {
             }
         };
         let shown = viewing.item().clone();
+        // Only the last one asked for is read: one passed by while others were read isn't.
+        static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let mine = LAST.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         std::thread::spawn(move || {
-            let whole = whole();
+            let Some(whole) = few_at_once(|| (LAST.load(std::sync::atomic::Ordering::SeqCst) == mine).then(whole)) else { return };
             if let Err(e) = &whole {
                 eprintln!("The whole picture isn't shown. {e:#}")
             }
@@ -300,10 +330,13 @@ impl State {
                 let Some(viewing) = s.viewing.as_mut().filter(|v| *v.item() == shown) else { return tx.instant() };
                 match (whole, &shown.source) {
                     (Ok(whole), _) => viewing.whole = Some(whole),
-                    // A file too large to show here, or that rune can't read, opens in its own app, as before.
+                    // A file too large to show here, or that rune can't read, opens in its own app, as before. It
+                    // is on this Mac, where it is, though the bot's is on the gateway.
                     (Err(_), Source::File(path, _)) if viewing.items.len() == 1 => {
-                        s.viewing = None;
-                        crate::ui::show_file(s, tx, path, true)
+                        s.close_pictures(tx);
+                        if let Err(e) = tx.open_path(path) {
+                            s.notice = Some(format!("Couldn't open {}. {e}", shown.name))
+                        }
                     }
                     (Err(_), _) => {}
                 }
@@ -393,6 +426,26 @@ fn fetch(api: &Api, id: &str, name: &str) -> Result<PathBuf> {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn a_file_that_cant_be_shown_isnt_asked_for_again() {
+        let pictures = Pictures::default();
+        let now = Instant::now();
+        let long_ago = now.checked_sub(AGAIN * 2).unwrap_or(now);
+        {
+            let mut store = lock(&pictures.0);
+            store.all.insert("file:1:/a.png".into(), Picture::Missing(None));
+            store.all.insert("b".into(), Picture::Missing(Some(long_ago)));
+        }
+        // Long after, it is still what it was: a file, not a picture on its way.
+        assert!(pictures.want("file:1:/a.png", None, || bail!("read")).is_none());
+        assert!(pictures.file_failed(Path::new("/a.png"), 1));
+        // An attachment that didn't come is asked for again once the link is back.
+        lock(&pictures.0).all.insert("c".into(), Picture::Missing(Some(now)));
+        pictures.ask_again();
+        let store = lock(&pictures.0);
+        assert!(store.all.contains_key("file:1:/a.png") && !store.all.contains_key("b") && !store.all.contains_key("c"));
+    }
 
     #[test]
     fn pictures_fill_the_room() {

@@ -163,6 +163,8 @@ impl Link {
 pub struct State {
     pub phase: Phase,
     pub link: Option<Link>,
+    /// Whether everything is read again as soon as the engine answers, after a read that didn't come.
+    pub reading_again: bool,
     pub log: PathBuf,
     /// The app's handle and a way to start the engine, set once the window is ready.
     pub launch: Option<fn(&mut State)>,
@@ -338,6 +340,7 @@ impl State {
         Self {
             phase: Phase::Starting,
             link: None,
+            reading_again: false,
             log: PathBuf::new(),
             launch: None,
             app: None,
@@ -527,16 +530,41 @@ impl State {
         if error.is::<crate::keep::Missing>() {
             return;
         }
-        // A link that dropped comes back by itself, and everything is read again once it has.
+        // A link that dropped comes back by itself, and everything is read again once it has. One that
+        // didn't drop, as when the engine was only slow, doesn't, so it is read again as soon as the engine
+        // answers.
         if error.is::<crate::api::Unreachable>() {
-            return eprintln!("{error:#}");
+            eprintln!("{error:#}");
+            return self.read_again();
         }
         self.notice = Some(format!("{error:#}"));
+    }
+
+    /// Reads everything again once the engine answers, if the link doesn't first. Reads that fail together ask once.
+    fn read_again(&mut self) {
+        let (Some(app), Some(api)) = (self.app.clone(), self.link.as_ref().map(|l| l.api.clone())) else { return };
+        if std::mem::replace(&mut self.reading_again, true) {
+            return;
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let answers = api.get::<serde_json::Value>("/v1/me").is_ok();
+            app.update(move |s: &mut State, tx: &mut rune::Tx| {
+                s.reading_again = false;
+                // The same engine, still: after another, everything was read anyway.
+                if answers && s.link.as_ref().is_some_and(|l| l.api.same(&api)) {
+                    s.refresh()
+                }
+                tx.instant()
+            })
+        });
     }
 
     // Loading
 
     pub fn connected(&mut self, link: Link) {
+        // What didn't come while it was away is asked for again.
+        self.pictures.ask_again();
         self.lend(&link.api);
         self.link = Some(link);
         self.phase = Phase::Ready;
@@ -1340,6 +1368,8 @@ impl State {
     }
 
     pub fn open_settings(&mut self, pane: Pane) {
+        // Nothing covers them.
+        (self.viewing, self.file_menu) = (None, None);
         if pane == Pane::Computer {
             self.load_choices();
             self.check_computer()
