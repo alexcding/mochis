@@ -569,6 +569,11 @@ const OPENS: [&str; 26] = [
     "pptx", "rtf", "pages", "numbers", "key", "yaml", "toml",
 ];
 
+/// Whether a file is opened in its own app. Others, as a page that could run scripts, are shown in the Finder.
+pub fn opens_itself(name: &str) -> bool {
+    OPENS.contains(&extension(name).as_str())
+}
+
 fn extension(name: &str) -> String {
     name.rsplit_once('.').map(|(_, end)| end.to_lowercase()).unwrap_or_default()
 }
@@ -604,7 +609,7 @@ pub fn show_file(s: &mut State, tx: &mut rune::Tx, path: &std::path::Path, open:
     if here.is_none() && !s.is_gateway() && !path.starts_with(std::env::temp_dir()) {
         return s.fetch(path, open);
     }
-    let done = if open && OPENS.contains(&extension(&name).as_str()) { tx.open_path(path) } else { tx.reveal_path(path) };
+    let done = if open && opens_itself(&name) { tx.open_path(path) } else { tx.reveal_path(path) };
     if let Err(e) = done {
         s.notice = Some(format!("Couldn't open {name}. {e}"))
     }

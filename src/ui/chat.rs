@@ -723,13 +723,15 @@ pub fn outline(picture: El, radius: f32, width: f32, color: Color) -> El {
 /// A message's pictures in a row, all as tall, and its other files as chips.
 fn attachments(s: &State, k: &Kit, m: &Message, mine: bool) -> Vec<El> {
     use crate::pictures::{Item, Source, TALL, tile_width};
-    let (pictures, others): (Vec<&Attachment>, Vec<&Attachment>) = m.attachments.iter().partition(|a| a.preview_kind == "image");
+    // One whose picture can't be drawn is shown by its name, as any other file.
+    let (pictures, others): (Vec<&Attachment>, Vec<&Attachment>) =
+        m.attachments.iter().partition(|a| a.preview_kind == "image" && !s.pictures.attachment_failed(&a.id));
     let items: Vec<Item> = pictures.iter().map(|a| Item { name: a.name.clone(), source: Source::Attachment { id: a.id.clone(), size: a.size }, size: [a.width, a.height] }).collect();
     let tiles: Vec<El> = pictures
         .iter()
         .enumerate()
         .map(|(at, a)| {
-            let shown = s.pictures.attachment(s, &a.id);
+            let shown = s.pictures.attachment(s, &a.id, a.size);
             let [w, h] = shown.as_ref().map_or([a.width, a.height], |(_, size)| *size);
             let items = items.clone();
             let tile = el()

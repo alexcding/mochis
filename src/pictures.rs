@@ -1,7 +1,7 @@
 //! Pictures: those that come with messages, from the preview the engine makes of each (which also reaches a
 //! Mac that uses a gateway, through its door), and the bots' own picture files that are on this Mac. They are
 //! drawn small in the chat and the library, and one at a time large, over the whole window.
-use crate::api::{Api, encode};
+use crate::api::{Api, Refused, encode};
 use crate::state::State;
 use anyhow::{Context, Result, bail};
 use rune::{AppHandle, ImageCache, Pixels};
@@ -21,6 +21,8 @@ const SEEN: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 4;
 /// The longest side of a picture kept for the library. A photo there can be far larger.
 const SMALL: u32 = 256;
+/// The longest side of an attachment's picture made here, as the engine makes its previews.
+const PREVIEW: u32 = 768;
 /// Above this, a file isn't read to be shown: it could take a lot of memory.
 const WHOLE: u64 = 20 << 20;
 
@@ -70,11 +72,16 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Pictures {
-    /// An attachment's picture, once it has come. The first time, it is asked for.
-    pub fn attachment(&self, s: &State, id: &str) -> Option<Shown> {
+    /// An attachment's picture, once it has come. The first time, it is asked for. `size` is how large its file is.
+    pub fn attachment(&self, s: &State, id: &str, size: u64) -> Option<Shown> {
         let link = s.link.as_ref();
         let (api, id_) = (link.map(|l| l.api.clone()), id.to_owned());
-        self.want(id, link.map(|l| l.app.clone()), move || preview(&api.context("No engine")?, &id_))
+        self.want(id, link.map(|l| l.app.clone()), move || preview(&api.context("No engine")?, &id_, size))
+    }
+
+    /// Whether an attachment's picture can't be drawn, so that it is shown by its name instead.
+    pub fn attachment_failed(&self, id: &str) -> bool {
+        matches!(lock(&self.0).all.get(id), Some(Picture::Missing(None)))
     }
 
     /// A small picture of a file on this Mac, once it has been read. `changed` is when the file here changed,
@@ -110,9 +117,9 @@ impl Pictures {
             if let Err(e) = &picture {
                 eprintln!("A picture didn't come. {e:#}")
             }
-            // A file that can't be shown stays so until it changes. An attachment is asked for again in a while,
-            // so the window is drawn then, though nothing else changes.
-            let again = picture.is_err() && !key.starts_with("file:");
+            // A file that can't be shown stays so until it changes, and so does an attachment that can't. One that
+            // didn't come is asked for again in a while, so the window is drawn then, though nothing else changes.
+            let again = picture.as_ref().is_err_and(|e| !e.is::<CantShow>()) && !key.starts_with("file:");
             let later = app.clone();
             app.update(move |s: &mut State, tx: &mut rune::Tx| {
                 let now = Instant::now();
@@ -160,8 +167,30 @@ fn few_at_once<T>(read: impl FnOnce() -> T) -> T {
     read()
 }
 
-fn preview(api: &Api, id: &str) -> Result<Shown> {
-    read(api.file(&format!("/v1/attachments/{}/preview", encode(id)))?)
+/// Said of a picture that came, or that the engine said it doesn't have, and can't be drawn.
+#[derive(Debug)]
+struct CantShow;
+
+impl std::fmt::Display for CantShow {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("It can't be shown")
+    }
+}
+
+/// An attachment's picture: the preview the engine makes, or, of a kind it makes none of, as WebP and GIF, the
+/// whole file made small here. `size` is how large the file is.
+fn preview(api: &Api, id: &str, size: u64) -> Result<Shown> {
+    let refused = |e: &anyhow::Error| e.is::<Refused>();
+    match api.file(&format!("/v1/attachments/{}/preview", encode(id))) {
+        Ok(bytes) => read(bytes).map_err(|e| e.context(CantShow)),
+        Err(e) if refused(&e) && size > WHOLE => Err(e.context(CantShow)),
+        Err(e) if refused(&e) => match api.file(&format!("/v1/attachments/{}", encode(id))) {
+            Ok(bytes) => shrink(bytes, PREVIEW).map_err(|e| e.context(CantShow)),
+            Err(e) if refused(&e) => Err(e.context(CantShow)),
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(e),
+    }
 }
 
 /// Decodes a picture, off the main thread.
@@ -181,10 +210,15 @@ fn read_file(path: &Path) -> Result<Vec<u8>> {
 /// A file's picture, made small: halved until it is no more than twice as large as it is kept. The size is the
 /// file's own, so that it can be shown large at once at the size it will have.
 fn read_small(path: &Path) -> Result<Shown> {
-    let image = ImageCache::new(Arc::new(|| {})).load(read_file(path)?);
+    shrink(read_file(path)?, SMALL)
+}
+
+/// A picture made small: halved until it is no more than twice as large as `kept` a side. The size is its own.
+fn shrink(bytes: Vec<u8>, kept: u32) -> Result<Shown> {
+    let image = ImageCache::new(Arc::new(|| {})).load(bytes);
     let size = image.wait().map_err(|e| anyhow::anyhow!("{e}")).context("The picture couldn't be read")?;
     let (mut w, mut h, mut rgba) = image.to_rgba().context("The picture has no pixels")?;
-    while w.max(h) > SMALL * 2 && w > 1 && h > 1 {
+    while w.max(h) > kept * 2 && w > 1 && h > 1 {
         (rgba, w, h) = half(&rgba, w, h)
     }
     Ok((Pixels::from_rgba(w, h, rgba), size))
@@ -247,7 +281,7 @@ impl Item {
     /// Its picture as it is drawn small, once it is here.
     pub fn small(&self, s: &State) -> Option<Shown> {
         match &self.source {
-            Source::Attachment { id, .. } => s.pictures.attachment(s, id),
+            Source::Attachment { id, size } => s.pictures.attachment(s, id, *size),
             Source::File(path, changed) => s.pictures.file(s, path, *changed),
         }
     }
@@ -330,11 +364,13 @@ impl State {
                 let Some(viewing) = s.viewing.as_mut().filter(|v| *v.item() == shown) else { return tx.instant() };
                 match (whole, &shown.source) {
                     (Ok(whole), _) => viewing.whole = Some(whole),
-                    // A file too large to show here, or that rune can't read, opens in its own app, as before. It
-                    // is on this Mac, where it is, though the bot's is on the gateway.
+                    // A file too large to show here, or that rune can't read, opens in its own app, as before, or
+                    // is shown in the Finder when it shouldn't open, as an SVG could run scripts in a browser. It is
+                    // on this Mac, where it is, though the bot's is on the gateway.
                     (Err(_), Source::File(path, _)) if viewing.items.len() == 1 => {
                         s.close_pictures(tx);
-                        if let Err(e) = tx.open_path(path) {
+                        let done = if crate::ui::opens_itself(&shown.name) { tx.open_path(path) } else { tx.reveal_path(path) };
+                        if let Err(e) = done {
                             s.notice = Some(format!("Couldn't open {}. {e}", shown.name))
                         }
                     }
@@ -551,8 +587,9 @@ mod tests {
         assert!((1..=AT_ONCE).contains(&*lock(&most)));
     }
 
-    /// An engine that signs in, and serves one picture as its preview and as itself.
-    fn engine(picture: Vec<u8>) -> Api {
+    /// An engine that signs in, and serves one picture as itself, and as its preview when it makes them, as it does
+    /// of PNG and JPEG. Nothing else is there.
+    fn engine(picture: Vec<u8>, previews: bool) -> Api {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -577,13 +614,15 @@ mod tests {
                             }
                         }
                         std::io::Read::read_exact(&mut from, &mut vec![0; length]).unwrap();
-                        let body = match first.split(' ').nth(1).unwrap() {
-                            "/v1/compatibility" => br#"{"appVersion": "1", "capabilities": []}"#.to_vec(),
-                            "/v1/auth/login" => br#"{"sessionToken": "t"}"#.to_vec(),
-                            "/v1/attachments/a%2Fb/preview" | "/v1/attachments/a%2Fb" => picture.clone(),
-                            _ => b"{}".to_vec(),
+                        let (status, body) = match first.split(' ').nth(1).unwrap() {
+                            "/v1/compatibility" => ("200 OK", br#"{"appVersion": "1", "capabilities": []}"#.to_vec()),
+                            "/v1/auth/login" => ("200 OK", br#"{"sessionToken": "t"}"#.to_vec()),
+                            "/v1/attachments/a%2Fb/preview" if previews => ("200 OK", picture.clone()),
+                            "/v1/attachments/a%2Fb/preview" => ("415 Unsupported Media Type", br#"{"error": "The attachment has no preview."}"#.to_vec()),
+                            "/v1/attachments/a%2Fb" => ("200 OK", picture.clone()),
+                            _ => ("404 Not Found", br#"{"error": "Attachment not found."}"#.to_vec()),
                         };
-                        write!(to, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+                        write!(to, "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
                         to.write_all(&body).unwrap()
                     }
                 });
@@ -595,8 +634,8 @@ mod tests {
     #[test]
     fn a_picture_comes_from_the_engine() {
         let png = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/avatars/menubar.png")).unwrap();
-        let api = engine(png.clone());
-        let (pixels, size) = preview(&api, "a/b").unwrap();
+        let api = engine(png.clone(), true);
+        let (pixels, size) = preview(&api, "a/b", png.len() as u64).unwrap();
         assert_eq!((size, pixels.size()), ([44, 44], (44, 44)));
         // What isn't a picture is turned down, rather than drawn as nothing.
         assert!(read(b"not a picture".to_vec()).is_err());
@@ -605,5 +644,32 @@ mod tests {
         assert_eq!((path.file_name().unwrap().to_str().unwrap(), std::fs::read(&path).unwrap()), ("menubar.png", png));
         assert!(path.starts_with(std::env::temp_dir().join("Mochis Attachments")));
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_picture_the_engine_makes_no_preview_of_is_made_small_here() {
+        // A large photo, as WebP and GIF are, that the engine only has whole.
+        let (w, h) = (2000, 1000);
+        let mut bmp = vec![];
+        bmp.extend(b"BM");
+        bmp.extend(((54 + w * h * 4) as u32).to_le_bytes());
+        bmp.extend([0; 4]);
+        bmp.extend(54u32.to_le_bytes());
+        bmp.extend(40u32.to_le_bytes());
+        bmp.extend((w as i32).to_le_bytes());
+        bmp.extend((h as i32).to_le_bytes());
+        bmp.extend(1u16.to_le_bytes());
+        bmp.extend(32u16.to_le_bytes());
+        bmp.extend([0; 24]);
+        bmp.extend(std::iter::repeat_n([40u8, 80, 120, 255], w * h).flatten());
+        let api = engine(bmp.clone(), false);
+        let (pixels, size) = preview(&api, "a/b", bmp.len() as u64).unwrap();
+        assert_eq!(size, [2000, 1000]);
+        assert!(pixels.size().0 <= PREVIEW * 2 && pixels.size().0 > PREVIEW / 2, "{:?}", pixels.size());
+        // One too large to be read whole here, or that isn't there, can't be shown, and isn't asked for again.
+        let too_large = preview(&api, "a/b", WHOLE + 1).unwrap_err();
+        assert!(too_large.is::<CantShow>(), "{too_large:#}");
+        let gone = preview(&api, "gone", 10).unwrap_err();
+        assert!(gone.is::<CantShow>(), "{gone:#}");
     }
 }

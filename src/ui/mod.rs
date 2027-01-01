@@ -14,6 +14,7 @@ pub mod time;
 mod voice;
 
 pub use quick::{SIZE as QUICK_SIZE, view as quick};
+pub use panel::opens_itself;
 pub use settings::scheme;
 
 use crate::avatar::Look;
