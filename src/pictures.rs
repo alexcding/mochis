@@ -201,12 +201,12 @@ pub fn tile_width(width: f32, height: f32) -> f32 {
     (TALL * width / height).clamp(NARROWEST, WIDEST)
 }
 
-/// The size to draw a picture at within some room: as it is, or smaller to fit, never larger.
+/// The size to draw a picture at: as large as fits in the room, as a picture shown large fills the window.
 pub fn fit_in(width: f32, height: f32, room_w: f32, room_h: f32) -> (f32, f32) {
     if width <= 0.0 || height <= 0.0 {
         return (room_w.min(room_h * 4.0 / 3.0), room_h.min(room_w * 0.75));
     }
-    let scale = (room_w / width).min(room_h / height).min(1.0);
+    let scale = (room_w / width).min(room_h / height);
     ((width * scale).max(24.0), (height * scale).max(24.0))
 }
 
@@ -247,8 +247,6 @@ pub struct Viewing {
     pub items: Vec<Item>,
     pub at: usize,
     pub whole: Option<Shown>,
-    /// The chat's list, and how far down it was scrolled, to go back to.
-    pub chat: (String, f32),
 }
 
 impl Viewing {
@@ -263,16 +261,8 @@ impl State {
             return;
         }
         self.menu = None;
-        let chat = (format!("list-{}", self.open.as_ref().map_or("", crate::state::Chat::id)), self.chat_scroll);
-        self.viewing = Some(Viewing { at: at.min(items.len() - 1), items, whole: None, chat });
+        self.viewing = Some(Viewing { at: at.min(items.len() - 1), items, whole: None });
         self.load_whole()
-    }
-
-    /// Closes the pictures, with the chat where it was. It is drawn again when they close, so it is told.
-    pub fn close_pictures(&mut self, tx: &mut rune::Tx) {
-        if let Some(Viewing { chat: (list, y), .. }) = self.viewing.take() {
-            tx.scroll_to_instant(list, 0.0, y)
-        }
     }
 
     /// The next picture, or the one before, going round.
@@ -405,8 +395,8 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
 
     #[test]
-    fn pictures_fit_and_never_grow() {
-        assert_eq!(fit_in(100.0, 50.0, 800.0, 500.0), (100.0, 50.0));
+    fn pictures_fill_the_room() {
+        assert_eq!(fit_in(100.0, 50.0, 800.0, 500.0), (800.0, 400.0));
         assert_eq!(fit_in(4000.0, 3000.0, 800.0, 500.0), (666.6667, 500.0));
         assert_eq!(fit_in(0.0, 0.0, 800.0, 500.0), (666.6667, 500.0));
         // A sliver still has room to be seen.

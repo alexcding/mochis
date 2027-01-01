@@ -288,12 +288,9 @@ fn find(s: &State, k: &Kit) -> Option<El> {
 
 fn frame(s: &State, k: &Kit, lines: Vec<El>, composer: El) -> El {
     let key = format!("list-{}", s.open.as_ref().map_or("", Chat::id));
-    let list = col().key(key.clone()).w_full().grow(1.0).min_h(0.0).items_center().scroll(ScrollSpec { stick_bottom: true })
-        .on_scroll_tail_gap(80.0, |s: &mut State, away| s.away = away)
-        .on_scroll_offset_state(|s: &mut State, at: rune::ScrollPos, tx: &mut rune::Tx| {
-            s.chat_scroll = at.offset[1];
-            tx.live_only()
-        });
+    // It follows its end, but not while a picture covers it: rune then takes it back to its end, wherever it was.
+    let list = col().key(key.clone()).w_full().grow(1.0).min_h(0.0).items_center().scroll(ScrollSpec { stick_bottom: s.viewing.is_none() })
+        .on_scroll_tail_gap(80.0, |s: &mut State, away| s.away = away);
     let down = move |_: &mut State, tx: &mut rune::Tx| tx.scroll_to(key.clone(), 0.0, f32::MAX);
     let latest = s.away.then(|| {
         let button = round(&DOWN, "Latest messages", down, k).key("latest").shadow(2.0, 10.0, Color::BLACK.alpha(0.08));
@@ -653,7 +650,7 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
         .child(rune::icon(&glyphs::FILE_IMAGE, 18.0).color(k.c.icon_muted))
         .child(label(&item.name, k.ty.ui_medium, k.c.text_base).truncate().grow(1.0).min_w(0.0))
         .child(button("picture-download", &super::DOWNLOAD, "Download", |s, _| s.download_picture()))
-        .child(button("picture-close", &glyphs::CLOSE, "Close", State::close_pictures));
+        .child(button("picture-close", &glyphs::CLOSE, "Close", |s, _| s.viewing = None));
     let strip = if count > 1 { 64.0 } else { 0.0 };
     let (room_w, room_h) = ((window.0 - 160.0).max(200.0), (window.1 - 60.0 - 40.0 - strip - 96.0).max(160.0));
     // It has the size of the whole picture from the start, so that it only gets sharper when that comes.
@@ -691,11 +688,14 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
         .w_full()
         .h_full()
         .fill(k.c.bg_base)
+        // Nothing under it is pressed or scrolled through it.
+        .on_press(|_: &mut State| {})
+        .on_wheel(|_: &mut State, _, _| true)
         .focusable(true)
         // Before the arrows move the focus, as they would otherwise.
-        .on_key_preview(|s: &mut State, event, tx| {
+        .on_key_preview(|s: &mut State, event, _| {
             match event.key {
-                rune::Key::Escape => s.close_pictures(tx),
+                rune::Key::Escape => s.viewing = None,
                 rune::Key::Left => s.step_picture(-1),
                 rune::Key::Right => s.step_picture(1),
                 _ => return false,

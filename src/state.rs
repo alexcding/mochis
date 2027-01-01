@@ -224,8 +224,6 @@ pub struct State {
     pub pictures: crate::pictures::Pictures,
     /// The picture shown large, over the chat.
     pub viewing: Option<crate::pictures::Viewing>,
-    /// How far down the open chat is scrolled, so that it is there again after a picture is closed.
-    pub chat_scroll: f32,
     pub reply_to: Option<Reply>,
     /// Runs of messages between bots that are open, by their first message.
     pub expanded: HashSet<String>,
@@ -381,7 +379,6 @@ impl State {
             attachments: vec![],
             pictures: Default::default(),
             viewing: None,
-            chat_scroll: 0.0,
             reply_to: None,
             expanded: HashSet::new(),
             panel: Panel::Home,

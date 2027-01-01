@@ -492,19 +492,37 @@ mod tests {
     #[test]
     fn a_picture_leaves_the_chat_where_it_was() {
         let mut window = window("pictures", false);
-        let (x, y) = middle(&window, "picture-tall");
-        window.wheel(x, y, 300.0);
+        // A long chat, as a real one is, with much after the pictures.
+        window.update(|s, _| {
+            let newer: Vec<_> = (0..40).map(|n| types::Message { id: format!("newer-{n}"), ..s.page.messages[0].clone() }).collect();
+            s.page.messages.extend(newer);
+        });
+        for _ in 0..10 {
+            window.frame(0.016);
+        }
+        let (x, y) = (560.0, 450.0);
+        window.wheel(x, y, 5000.0);
         for _ in 0..30 {
             window.frame(0.016);
         }
         let scrolled = middle(&window, "picture-tall");
-        assert!(scrolled.1 > y + 50.0, "the chat didn't scroll: {y} {scrolled:?}");
-        // Pressed where it is, as `click` would first scroll it into view, and looked at for a while.
+        // Far from its end, where a chat that follows its end would go back to.
+        assert!(scrolled.1 > 0.0 && scrolled.1 < 860.0 && window.find("latest").is_some(), "the chat didn't scroll up: {scrolled:?}");
+        // Pressed where it is, as `click` would first scroll it into view, and looked at for a while, with a
+        // scroll and a press over it that reach nothing under it.
         window.pointer_down(scrolled.0, scrolled.1);
         window.pointer_up(scrolled.0, scrolled.1);
-        for _ in 0..60 {
+        for _ in 0..30 {
             window.frame(0.016);
         }
+        assert!(window.state.viewing.is_some());
+        window.wheel(560.0, 450.0, 400.0);
+        window.pointer_down(40.0, 450.0);
+        window.pointer_up(40.0, 450.0);
+        for _ in 0..30 {
+            window.frame(0.016);
+        }
+        assert!(window.state.viewing.is_some());
         assert!(window.state.viewing.is_some());
         // It is where it was as soon as the picture closes, with Escape or the button.
         window.key(rune::Key::Escape.into());
