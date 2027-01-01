@@ -289,7 +289,11 @@ fn find(s: &State, k: &Kit) -> Option<El> {
 fn frame(s: &State, k: &Kit, lines: Vec<El>, composer: El) -> El {
     let key = format!("list-{}", s.open.as_ref().map_or("", Chat::id));
     let list = col().key(key.clone()).w_full().grow(1.0).min_h(0.0).items_center().scroll(ScrollSpec { stick_bottom: true })
-        .on_scroll_tail_gap(80.0, |s: &mut State, away| s.away = away);
+        .on_scroll_tail_gap(80.0, |s: &mut State, away| s.away = away)
+        .on_scroll_offset_state(|s: &mut State, at: rune::ScrollPos, tx: &mut rune::Tx| {
+            s.chat_scroll = at.offset[1];
+            tx.live_only()
+        });
     let down = move |_: &mut State, tx: &mut rune::Tx| tx.scroll_to(key.clone(), 0.0, f32::MAX);
     let latest = s.away.then(|| {
         let button = round(&DOWN, "Latest messages", down, k).key("latest").shadow(2.0, 10.0, Color::BLACK.alpha(0.08));
@@ -633,7 +637,7 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
     use crate::pictures::fit_in;
     let Some(viewing) = &s.viewing else { return el() };
     let (item, count, at) = (viewing.item(), viewing.items.len(), viewing.at);
-    let button = |key: &'static str, glyph: &'static rune::Icon, words: &'static str, press: fn(&mut State)| {
+    let button = |key: &'static str, glyph: &'static rune::Icon, words: &'static str, press: fn(&mut State, &mut rune::Tx)| {
         row().key(key).size(36.0, 36.0).center().radius(10.0).hover_fill(k.c.hover).role("button").label(words).help(words).focusable(true).on_press(press).child(rune::icon(glyph, 20.0).color(k.c.icon_muted))
     };
     // From the right of the window's own buttons.
@@ -648,8 +652,8 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
         .window_drag()
         .child(rune::icon(&glyphs::FILE_IMAGE, 18.0).color(k.c.icon_muted))
         .child(label(&item.name, k.ty.ui_medium, k.c.text_base).truncate().grow(1.0).min_w(0.0))
-        .child(button("picture-download", &super::DOWNLOAD, "Download", State::download_picture))
-        .child(button("picture-close", &glyphs::CLOSE, "Close", |s| s.viewing = None));
+        .child(button("picture-download", &super::DOWNLOAD, "Download", |s, _| s.download_picture()))
+        .child(button("picture-close", &glyphs::CLOSE, "Close", State::close_pictures));
     let strip = if count > 1 { 64.0 } else { 0.0 };
     let (room_w, room_h) = ((window.0 - 160.0).max(200.0), (window.1 - 60.0 - 40.0 - strip - 96.0).max(160.0));
     // It has the size of the whole picture from the start, so that it only gets sharper when that comes.
@@ -687,15 +691,11 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
         .w_full()
         .h_full()
         .fill(k.c.bg_base)
-        .role("dialog")
-        .label(&item.name)
-        // What lies under it can't be reached while it is open.
-        .modal(false, |s: &mut State| s.viewing = None)
         .focusable(true)
         // Before the arrows move the focus, as they would otherwise.
-        .on_key_preview(|s: &mut State, event, _| {
+        .on_key_preview(|s: &mut State, event, tx| {
             match event.key {
-                rune::Key::Escape => s.viewing = None,
+                rune::Key::Escape => s.close_pictures(tx),
                 rune::Key::Left => s.step_picture(-1),
                 rune::Key::Right => s.step_picture(1),
                 _ => return false,

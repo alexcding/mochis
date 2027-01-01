@@ -499,17 +499,24 @@ mod tests {
         }
         let scrolled = middle(&window, "picture-tall");
         assert!(scrolled.1 > y + 50.0, "the chat didn't scroll: {y} {scrolled:?}");
-        // Pressed where it is, as `click` would first scroll it into view.
+        // Pressed where it is, as `click` would first scroll it into view, and looked at for a while.
         window.pointer_down(scrolled.0, scrolled.1);
         window.pointer_up(scrolled.0, scrolled.1);
-        for _ in 0..5 {
+        for _ in 0..60 {
             window.frame(0.016);
         }
         assert!(window.state.viewing.is_some());
+        // It is where it was as soon as the picture closes, with Escape or the button.
         window.key(rune::Key::Escape.into());
-        for _ in 0..5 {
+        window.frame(0.016);
+        assert_eq!(middle(&window, "picture-tall"), scrolled);
+        window.pointer_down(scrolled.0, scrolled.1);
+        window.pointer_up(scrolled.0, scrolled.1);
+        for _ in 0..60 {
             window.frame(0.016);
         }
+        window.click("picture-close");
+        window.frame(0.016);
         assert_eq!(middle(&window, "picture-tall"), scrolled);
     }
 

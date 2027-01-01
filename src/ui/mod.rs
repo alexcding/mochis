@@ -190,10 +190,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     market::view(s, &k, cx.window_size(), &mut layer);
     sidebar::jump(s, &k, cx.window_size(), &mut layer);
     s.faces.open(s.open_bot().map(|b| b.id.as_str()));
-    // Pictures shown large fill the window. They lie over the rest, which keeps where it was scrolled to.
+    // Pictures shown large fill the window at once, as the gateway's screen does.
     if s.viewing.is_some() {
-        let window = cx.window_size();
-        layer.push(chat::pictures(s, &k, window).absolute(0.0, 0.0).size(window.0, window.1));
+        return rune_kit::root(chat::pictures(s, &k, cx.window_size()), vec![]).on_window_focus(focus);
     }
     // The gateway's screen fills the window.
     if let Some(look) = s.look.as_ref().filter(|_| s.look_shown()) {

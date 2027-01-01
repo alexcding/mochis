@@ -247,6 +247,8 @@ pub struct Viewing {
     pub items: Vec<Item>,
     pub at: usize,
     pub whole: Option<Shown>,
+    /// The chat's list, and how far down it was scrolled, to go back to.
+    pub chat: (String, f32),
 }
 
 impl Viewing {
@@ -261,8 +263,16 @@ impl State {
             return;
         }
         self.menu = None;
-        self.viewing = Some(Viewing { at: at.min(items.len() - 1), items, whole: None });
+        let chat = (format!("list-{}", self.open.as_ref().map_or("", crate::state::Chat::id)), self.chat_scroll);
+        self.viewing = Some(Viewing { at: at.min(items.len() - 1), items, whole: None, chat });
         self.load_whole()
+    }
+
+    /// Closes the pictures, with the chat where it was. It is drawn again when they close, so it is told.
+    pub fn close_pictures(&mut self, tx: &mut rune::Tx) {
+        if let Some(Viewing { chat: (list, y), .. }) = self.viewing.take() {
+            tx.scroll_to_instant(list, 0.0, y)
+        }
     }
 
     /// The next picture, or the one before, going round.
