@@ -220,6 +220,8 @@ pub struct State {
     pub composer: TextEdit,
     pub drafts: HashMap<Chat, Draft>,
     pub attachments: Vec<Attachment>,
+    /// The pictures that came with messages, as they come.
+    pub pictures: crate::pictures::Pictures,
     pub reply_to: Option<Reply>,
     /// Runs of messages between bots that are open, by their first message.
     pub expanded: HashSet<String>,
@@ -371,6 +373,7 @@ impl State {
             composer: TextEdit::new(""),
             drafts: HashMap::new(),
             attachments: vec![],
+            pictures: Default::default(),
             reply_to: None,
             expanded: HashSet::new(),
             panel: Panel::Home,
@@ -2115,7 +2118,7 @@ mod tests {
         s.show(Chat::Bot("g".into()));
         assert_eq!(s.composer.text, "for Grace");
         // Its files and what it replied to come back too, in its own chat.
-        let file = |id: &str| Attachment { id: id.into(), name: id.into() };
+        let file = |id: &str| Attachment { id: id.into(), name: id.into(), ..Default::default() };
         s.show(Chat::Bot("a".into()));
         s.attachments.push(file("2"));
         let sent = || Draft { text: "look".into(), files: vec![file("1")], reply: Some(Reply { message: "m".into(), bot: "a".into(), text: "Done".into() }) };
@@ -2200,7 +2203,7 @@ mod tests {
         s.show(Chat::Bot("a".into()));
         let from = s.open.clone();
         s.show(Chat::Bot("g".into()));
-        s.attached(from, Attachment { id: "1".into(), name: "tax.pdf".into() });
+        s.attached(from, Attachment { id: "1".into(), name: "tax.pdf".into(), ..Default::default() });
         assert!(s.attachments.is_empty());
         s.show(Chat::Bot("a".into()));
         assert_eq!(s.attachments.len(), 1);

@@ -10,6 +10,7 @@ type Scene = (&'static str, fn(&mut State));
 
 pub const SCENES: &[Scene] = &[
     ("chat", chat),
+    ("pictures", pictures),
     ("waiting", waiting),
     ("question", |s| {
         chat(s);
@@ -450,6 +451,37 @@ pub fn chat(s: &mut State) {
          "text": "It did, and I checked with Grace. Thursday still holds:\n\n- The site is **ready**\n- The changelog is due today",
          "reactions": [{"emoji": "👍"}]},
     ]}));
+}
+
+/// Pictures that came with messages, and a file that isn't one.
+fn pictures(s: &mut State) {
+    chat(s);
+    s.page.messages.extend(read::<Vec<_>>(json!([
+        {"id": "p1", "author": "user", "text": "Here is the view from the hotel.", "createdAt": ago(3),
+         "attachments": [{"id": "wide", "name": "view.jpg", "mimeType": "image/jpeg", "previewKind": "image"}]},
+        {"id": "p2", "author": "assistant", "itemType": "agentMessage", "status": "completed", "createdAt": ago(2),
+         "text": "Lovely. I made a poster from it, and put the booking in a PDF.",
+         "attachments": [
+            {"id": "tall", "name": "poster.png", "mimeType": "image/png", "previewKind": "image"},
+            {"id": "pdf", "name": "booking.pdf", "mimeType": "application/pdf", "previewKind": "pdf"},
+            {"id": "coming", "name": "map.png", "mimeType": "image/png", "previewKind": "image", "width": 800, "height": 400}]},
+    ])));
+    s.pictures.put("wide", sky(1600, 1000));
+    s.pictures.put("tall", sky(600, 900));
+}
+
+/// A made-up picture: a sky going from blue to orange, with a dark hill.
+fn sky(width: u32, height: u32) -> rune::Pixels {
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        let t = y as f32 / height as f32;
+        for x in 0..width {
+            let hill = height as f32 * (0.75 - 0.08 * (x as f32 / width as f32 * 6.0).sin());
+            let [r, g, b] = if (y as f32) > hill { [40.0, 60.0, 50.0] } else { [70.0 + 185.0 * t, 120.0 + 60.0 * t, 220.0 - 150.0 * t] };
+            rgba.extend([r as u8, g as u8, b as u8, 255])
+        }
+    }
+    rune::Pixels::from_rgba(width, height, rgba)
 }
 
 /// A thread open beside the chat.

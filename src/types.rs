@@ -40,7 +40,8 @@ wire! {
     Window { used_percent: f64, window_duration_mins: u64, resets_at: u64 }
     Limit { id: String, primary: Option<Window>, secondary: Option<Window> }
     Usage { limits: Vec<Limit> }
-    Attachment { id: String, name: String }
+    /// What kind of file it is, and the engine's kind of preview for it: "image", "pdf", "text" or none.
+    Attachment { id: String, name: String, mime_type: String, preview_kind: String, size: u64, width: u32, height: u32 }
     Exchange {
         direction: String,
         #[serde(alias = "senderAgentId")] sender_bot_id: String,

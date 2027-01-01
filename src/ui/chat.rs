@@ -411,7 +411,7 @@ fn message(s: &State, k: &Kit, m: &Message, author: Option<&Author>, more: bool,
         let new = lines.starts(Side::User, &m.created_at, k);
         let (fill, ink) = own_colors(s, k);
         let mut out = col().key(key).w_full().items_end().gap(3.0).children(quoted);
-        out = out.children(m.attachments.iter().map(|a| chip(k, &a.name)));
+        out = out.children(m.attachments.iter().map(|a| attached(s, k, a)));
         if !m.text.is_empty() {
             let words = found(s, k, m, theme::mine(k, fill)).corners([ROUND, joint(!new), joint(more), ROUND]).child(said(s, k, &m.text, ink));
             out = out.child(theme::room().justify_end().child(words))
@@ -434,7 +434,7 @@ fn message(s: &State, k: &Kit, m: &Message, author: Option<&Author>, more: bool,
         }
         out = out.child(line)
     }
-    out = out.children(m.attachments.iter().map(|a| chip(k, &a.name)));
+    out = out.children(m.attachments.iter().map(|a| attached(s, k, a)));
     if !m.reactions.is_empty() {
         let all: Vec<&str> = m.reactions.iter().map(|r| r.emoji.as_str()).collect();
         out = out.child(row().pl(8.0).child(label(all.join(" "), k.ty.small, k.c.text_base)))
@@ -624,6 +624,34 @@ fn capital(word: &str) -> String {
 fn line(k: &Kit, key: String, words: &str) -> El {
     let words = label(words, k.ty.small, k.c.text_faint).wrap().align(rune::Align::Center);
     row().key(key).w_full().py(3.0).justify_center().child(words)
+}
+
+/// A file that came with a message: its picture, if it is one, or else its name.
+fn attached(s: &State, k: &Kit, a: &crate::types::Attachment) -> El {
+    if a.preview_kind != "image" {
+        return chip(k, &a.name);
+    }
+    let image = s.pictures.get(s, &a.id);
+    let (width, height) = match &image {
+        Some((_, [w, h])) => (*w as f32, *h as f32),
+        None => (a.width as f32, a.height as f32),
+    };
+    let (width, height) = crate::pictures::fit(width, height);
+    let (id, name) = (a.id.clone(), a.name.clone());
+    let frame = el()
+        .key(format!("picture-{}", a.id))
+        .size(width, height)
+        .radius(ROUND)
+        .clip_rounded(ROUND)
+        .border(0.5, k.c.border_muted)
+        .role("button")
+        .label(&a.name)
+        .focusable(true)
+        .on_press(move |s: &mut State| s.open_attachment(id.clone(), name.clone()));
+    match image {
+        Some((pixels, _)) => frame.child(el().size(width, height).pixels(&pixels)),
+        None => frame.fill(k.c.layer_02),
+    }
 }
 
 fn chip(k: &Kit, name: &str) -> El {

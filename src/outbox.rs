@@ -68,7 +68,7 @@ pub fn hand_over(api: &Api, kept: Option<Arc<Kept>>, name: &str, bytes: Vec<u8>)
                 bail!("{name} is too large to wait until {} is back.", kept.name)
             }
             let id = kept.keep_file(&bytes).with_context(|| format!("Couldn't keep {name}"))?;
-            Ok(Attachment { id: format!("{HERE}{id}"), name: name.into() })
+            Ok(Attachment { id: format!("{HERE}{id}"), name: name.into(), ..Default::default() })
         }
         answer => answer,
     }
@@ -297,7 +297,7 @@ impl State {
     /// Puts a message back in the message box.
     pub fn edit_unsent(&mut self, id: &str) {
         if let Some(Unsent { chat, text, reply, files, .. }) = self.remove_unsent(id) {
-            let files = files.into_iter().map(|(id, name)| Attachment { id, name }).collect();
+            let files = files.into_iter().map(|(id, name)| Attachment { id, name, ..Default::default() }).collect();
             self.put_back(chat, Draft { text, files, reply })
         }
     }

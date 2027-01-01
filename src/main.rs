@@ -24,6 +24,7 @@ mod migrate;
 mod moving;
 mod outbox;
 mod phone;
+mod pictures;
 mod prefs;
 #[cfg(any(test, feature = "previews"))]
 mod preview;
@@ -450,6 +451,14 @@ mod tests {
     #[test]
     fn every_scene_draws_light() {
         draw_every_scene(false)
+    }
+
+    #[test]
+    fn pictures_show_in_the_chat() {
+        let window = window("pictures", false);
+        // Those that came, one still on its way, and a file that isn't a picture.
+        assert!(["picture-wide", "picture-tall", "picture-coming"].iter().all(|k| window.find(k).is_some()));
+        assert!(window.find("picture-pdf").is_none());
     }
 
     #[test]

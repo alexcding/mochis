@@ -131,6 +131,11 @@ impl Api {
         self.answer("POST", path, "application/json", body.to_string().into_bytes(), None)
     }
 
+    /// A file the engine serves, as it is.
+    pub fn file(&self, path: &str) -> Result<Vec<u8>> {
+        self.answer("GET", path, "", vec![], None)
+    }
+
     pub fn send_bytes(&self, path: &str, bytes: Vec<u8>) -> Result<()> {
         self.exchange::<Value>("POST", path, "application/octet-stream", bytes).map(|_| ())
     }
