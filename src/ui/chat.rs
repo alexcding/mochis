@@ -687,6 +687,10 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
         .w_full()
         .h_full()
         .fill(k.c.bg_base)
+        .role("dialog")
+        .label(&item.name)
+        // What lies under it can't be reached while it is open.
+        .modal(false, |s: &mut State| s.viewing = None)
         .focusable(true)
         // Before the arrows move the focus, as they would otherwise.
         .on_key_preview(|s: &mut State, event, _| {
@@ -700,6 +704,8 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
         })
         .child(top)
         .child(el().w_full().h(0.5).fill(k.c.border_muted))
+        // A download that didn't work says so here, as it would over the chat.
+        .children(notice(s, k))
         .child(middle)
 }
 

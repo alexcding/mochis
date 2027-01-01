@@ -726,10 +726,12 @@ fn file_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
 /// One file. Its age, menu and star show while the pointer is over it.
 fn file(s: &State, k: &Kit, f: &File, starred: bool, layer: &mut Vec<El>) -> El {
     let path = f.path.to_string_lossy().into_owned();
-    let lead = match picture_here(s, f).map(|item| item.small(s)) {
-        Some(Some((pixels, _))) => super::chat::outline(el().size(24.0, 24.0).radius(6.0).pixels_fit(&pixels, rune::SurfaceFit::Fill), 6.0, 0.5, k.c.border_muted),
-        Some(None) => el().size(24.0, 24.0).radius(6.0).fill(k.c.layer_02),
-        None => rune::icon(&super::FILE, 18.0).color(tint(&f.name, k)),
+    let picture = picture_here(s, f);
+    let lead = match picture.as_ref().map(|item| (item.small(s), matches!(&item.source, crate::pictures::Source::File(here, _) if s.pictures.file_failed(here, f.changed)))) {
+        Some((Some((pixels, _)), _)) => super::chat::outline(el().size(24.0, 24.0).radius(6.0).pixels_fit(&pixels, rune::SurfaceFit::Fill), 6.0, 0.5, k.c.border_muted),
+        Some((None, false)) => el().size(24.0, 24.0).radius(6.0).fill(k.c.layer_02),
+        // One that can't be drawn is a file like any other.
+        _ => rune::icon(&super::FILE, 18.0).color(tint(&f.name, k)),
     };
     let key = format!("file-menu-{path}");
     let (open, right, star, toggled) = (f.clone(), f.path.clone(), path.clone(), key.clone());

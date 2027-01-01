@@ -5,21 +5,25 @@ use crate::api::{Api, encode};
 use crate::state::State;
 use anyhow::{Context, Result, bail};
 use rune::{AppHandle, ImageCache, Pixels};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// How long to wait before asking again for one that didn't come.
 const AGAIN: Duration = Duration::from_secs(30);
 /// How many are kept. Each is up to 768 pixels a side, and one let go is fetched again when it is seen.
 const KEPT: usize = 100;
+/// One seen this recently is on screen, or was a moment ago, and is kept even past KEPT: letting it go would
+/// only fetch it again, and let go another that is, over and over.
+const SEEN: Duration = Duration::from_secs(5);
+/// How many are read at once. Reading a large one takes a lot of memory for a moment.
+const AT_ONCE: usize = 4;
 /// The longest side of a picture kept for the library. A photo there can be far larger.
 const SMALL: u32 = 256;
 /// Above this, a file isn't read to be shown: it could take a lot of memory.
 const WHOLE: u64 = 20 << 20;
 
-/// What a picture is, and its size, once it is here.
 /// A picture as it is drawn, and how large the picture itself is, which its pixels may be smaller than.
 pub type Shown = (Pixels, [u32; 2]);
 
@@ -37,21 +41,26 @@ pub struct Pictures(Mutex<Store>);
 #[derive(Default)]
 struct Store {
     all: HashMap<String, Picture>,
-    /// Those that are here, oldest first.
-    order: VecDeque<String>,
+    /// When each that is here was last seen.
+    seen: HashMap<String, Instant>,
 }
 
 impl Store {
-    fn arrived(&mut self, key: String, picture: Picture) {
+    fn arrived(&mut self, key: String, picture: Picture, now: Instant) {
         if matches!(picture, Picture::Here(..)) {
-            self.order.retain(|kept| *kept != key);
-            self.order.push_back(key.clone());
-            while self.order.len() > KEPT {
-                let old = self.order.pop_front().unwrap_or_default();
-                self.all.remove(&old);
-            }
+            self.seen.insert(key.clone(), now);
         }
         self.all.insert(key, picture);
+        if self.seen.len() <= KEPT {
+            return;
+        }
+        // Those not seen for longest go first, and none that is on screen.
+        let mut old: Vec<(Instant, String)> = self.seen.iter().filter(|(_, at)| now.duration_since(**at) >= SEEN).map(|(key, at)| (*at, key.clone())).collect();
+        old.sort();
+        for (_, key) in old.into_iter().take(self.seen.len() - KEPT) {
+            self.seen.remove(&key);
+            self.all.remove(&key);
+        }
     }
 }
 
@@ -76,7 +85,11 @@ impl Pictures {
     fn want(&self, key: &str, app: Option<AppHandle<State>>, load: impl FnOnce() -> Result<Shown> + Send + 'static) -> Option<Shown> {
         let mut store = lock(&self.0);
         match store.all.get(key) {
-            Some(Picture::Here(pixels, size)) => return Some((pixels.clone(), *size)),
+            Some(Picture::Here(pixels, size)) => {
+                let shown = Some((pixels.clone(), *size));
+                store.seen.insert(key.to_owned(), Instant::now());
+                return shown;
+            }
             Some(Picture::Coming) => return None,
             Some(Picture::Missing(at)) if at.elapsed() < AGAIN => return None,
             _ => {}
@@ -85,23 +98,49 @@ impl Pictures {
         store.all.insert(key.to_owned(), Picture::Coming);
         let key = key.to_owned();
         std::thread::spawn(move || {
-            let picture = load();
+            let picture = few_at_once(load);
             if let Err(e) = &picture {
                 eprintln!("A picture didn't come. {e:#}")
             }
             app.update(move |s: &mut State, tx: &mut rune::Tx| {
-                lock(&s.pictures.0).arrived(key, picture.map_or_else(|_| Picture::Missing(Instant::now()), |(pixels, size)| Picture::Here(pixels, size)));
+                let now = Instant::now();
+                lock(&s.pictures.0).arrived(key, picture.map_or_else(|_| Picture::Missing(now), |(pixels, size)| Picture::Here(pixels, size)), now);
                 tx.instant()
             })
         });
         None
     }
 
+    /// Whether a file's small picture couldn't be made, as it is too large or rune can't read it.
+    pub fn file_failed(&self, path: &Path, changed: i64) -> bool {
+        matches!(lock(&self.0).all.get(&format!("file:{changed}:{}", path.display())), Some(Picture::Missing(_)))
+    }
+
     /// Puts in a picture that is already here, as the made-up states do.
     pub fn put(&self, key: &str, pixels: Pixels) {
         let (width, height) = pixels.size();
-        lock(&self.0).arrived(key.to_owned(), Picture::Here(pixels, [width, height]));
+        lock(&self.0).arrived(key.to_owned(), Picture::Here(pixels, [width, height]), Instant::now());
     }
+}
+
+/// Runs `read` once fewer than AT_ONCE others are running.
+fn few_at_once<T>(read: impl FnOnce() -> T) -> T {
+    static READING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            *lock(&READING.0) -= 1;
+            READING.1.notify_one()
+        }
+    }
+    let mut reading = lock(&READING.0);
+    while *reading >= AT_ONCE {
+        reading = READING.1.wait(reading).unwrap_or_else(|e| e.into_inner())
+    }
+    *reading += 1;
+    drop(reading);
+    let _done = Done;
+    read()
 }
 
 fn preview(api: &Api, id: &str) -> Result<Shown> {
@@ -258,8 +297,15 @@ impl State {
                 eprintln!("The whole picture isn't shown. {e:#}")
             }
             app.update(move |s: &mut State, tx: &mut rune::Tx| {
-                if let (Some(viewing), Ok(whole)) = (s.viewing.as_mut().filter(|v| *v.item() == shown), whole) {
-                    viewing.whole = Some(whole)
+                let Some(viewing) = s.viewing.as_mut().filter(|v| *v.item() == shown) else { return tx.instant() };
+                match (whole, &shown.source) {
+                    (Ok(whole), _) => viewing.whole = Some(whole),
+                    // A file too large to show here, or that rune can't read, opens in its own app, as before.
+                    (Err(_), Source::File(path, _)) if viewing.items.len() == 1 => {
+                        s.viewing = None;
+                        crate::ui::show_file(s, tx, path, true)
+                    }
+                    (Err(_), _) => {}
                 }
                 tx.instant()
             })
@@ -332,7 +378,13 @@ fn fetch(api: &Api, id: &str, name: &str) -> Result<PathBuf> {
     if !path.is_file() {
         let bytes = api.file(&format!("/v1/attachments/{}", encode(id)))?;
         std::fs::create_dir_all(&folder)?;
-        std::fs::write(&path, bytes)?;
+        // Written whole beside it first, so that one being written, or cut short, is never taken for it.
+        let part = folder.join(format!(".{}.part", uuid::Uuid::new_v4()));
+        std::fs::write(&part, bytes)?;
+        if let Err(e) = std::fs::rename(&part, &path) {
+            std::fs::remove_file(&part).ok();
+            return Err(e.into());
+        }
     }
     Ok(path)
 }
@@ -403,13 +455,47 @@ mod tests {
 
     #[test]
     fn only_the_newest_are_kept() {
-        let pictures = Pictures::default();
-        for n in 0..=KEPT {
-            pictures.put(&n.to_string(), Pixels::from_rgba(1, 1, vec![0; 4]))
+        let mut store = Store::default();
+        let (pixel, start) = (|| Picture::Here(Pixels::from_rgba(1, 1, vec![0; 4]), [1, 1]), Instant::now());
+        // More than are kept, all on screen: none goes, or they would come again and again.
+        for n in 0..KEPT + 20 {
+            store.arrived(n.to_string(), pixel(), start)
         }
-        let store = lock(&pictures.0);
-        assert_eq!((store.all.len(), store.order.len()), (KEPT, KEPT));
-        assert!(!store.all.contains_key("0") && store.all.contains_key(&KEPT.to_string()));
+        assert_eq!((store.all.len(), store.seen.len()), (KEPT + 20, KEPT + 20));
+        // Once those are out of sight, the ones seen longest ago go.
+        let later = start + SEEN;
+        for n in 0..10 {
+            store.seen.insert(n.to_string(), later);
+        }
+        store.arrived("new".into(), pixel(), later);
+        assert_eq!(store.all.len(), KEPT);
+        assert!(["0", "9", "new"].iter().all(|k| store.all.contains_key(*k)) && !store.all.contains_key("10"));
+    }
+
+    #[test]
+    fn only_a_few_are_read_at_once() {
+        let (now, most) = (Arc::new(Mutex::new(0)), Arc::new(Mutex::new(0)));
+        let readers: Vec<_> = (0..12)
+            .map(|_| {
+                let (now, most) = (now.clone(), most.clone());
+                std::thread::spawn(move || {
+                    few_at_once(|| {
+                        let n = {
+                            let mut now = lock(&now);
+                            *now += 1;
+                            *now
+                        };
+                        let mut most = lock(&most);
+                        *most = (*most).max(n);
+                        drop(most);
+                        std::thread::sleep(Duration::from_millis(20));
+                        *lock(&now) -= 1
+                    })
+                })
+            })
+            .collect();
+        readers.into_iter().for_each(|r| r.join().unwrap());
+        assert!((1..=AT_ONCE).contains(&*lock(&most)));
     }
 
     /// An engine that signs in, and serves one picture as its preview and as itself.

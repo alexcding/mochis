@@ -1411,7 +1411,7 @@ impl State {
     // What the user does
 
     pub fn show(&mut self, chat: Chat) {
-        (self.context, self.group) = (None, None);
+        (self.context, self.group, self.viewing, self.file_menu) = (None, None, None, None);
         if let Some(making) = &mut self.creating {
             making.shown = false
         }
@@ -1815,12 +1815,14 @@ impl State {
 
     /// Opens the details, or closes them.
     pub fn toggle_details(&mut self) {
+        self.file_menu = None;
         self.inspector.toggle();
         self.panel = Panel::Home;
         self.load_panel()
     }
 
     pub fn show_panel(&mut self, panel: Panel) {
+        self.file_menu = None;
         self.inspector.set_open(true);
         self.panel = panel;
         self.naming = None;

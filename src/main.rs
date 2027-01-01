@@ -215,9 +215,11 @@ fn app() -> App<State> {
             }
         });
     // While the gateway's screen fills the window, a command's shortcut is the gateway's, or the screen makes way.
+    // Pictures shown large and a file's menu make way too, so that nothing changes out of sight.
     let app = COMMANDS.iter().fold(app, |app, &(menu, title, keys, act)| {
         let item = MenuItem::with_action(title, move |s: &mut State, tx: &mut Tx| {
             if !s.screen_takes(keys, mac::from_keyboard()) {
+                (s.viewing, s.file_menu) = (None, None);
                 act(s, tx)
             }
         });
@@ -485,6 +487,38 @@ mod tests {
         window.key(rune::Key::Escape.into());
         window.frame(0.016);
         assert!(window.state.viewing.is_none() && window.find("picture-large").is_none() && window.find("picture-tall").is_some());
+    }
+
+    #[test]
+    fn a_picture_leaves_the_chat_where_it_was() {
+        let mut window = window("pictures", false);
+        let (x, y) = middle(&window, "picture-tall");
+        window.wheel(x, y, 300.0);
+        for _ in 0..30 {
+            window.frame(0.016);
+        }
+        let scrolled = middle(&window, "picture-tall");
+        assert!(scrolled.1 > y + 50.0, "the chat didn't scroll: {y} {scrolled:?}");
+        // Pressed where it is, as `click` would first scroll it into view.
+        window.pointer_down(scrolled.0, scrolled.1);
+        window.pointer_up(scrolled.0, scrolled.1);
+        for _ in 0..5 {
+            window.frame(0.016);
+        }
+        assert!(window.state.viewing.is_some());
+        window.key(rune::Key::Escape.into());
+        for _ in 0..5 {
+            window.frame(0.016);
+        }
+        assert_eq!(middle(&window, "picture-tall"), scrolled);
+    }
+
+    #[test]
+    fn going_elsewhere_closes_a_picture() {
+        let mut window = window("picture-large", false);
+        window.update(|s, _| s.show(crate::state::Chat::Bot("g".into())));
+        window.frame(0.016);
+        assert!(window.state.viewing.is_none() && window.find("picture-large").is_none());
     }
 
     #[test]
