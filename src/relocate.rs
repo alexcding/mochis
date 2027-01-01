@@ -58,7 +58,21 @@ fn relocate(home: &Path, claude: &Path) -> Result<()> {
     let (old, new) = (home.join(OLD), home.join(NEW));
     fs::rename(&old, &new).context("Couldn't move it")?;
     let (from, to) = (old.to_string_lossy().into_owned(), new.to_string_lossy().into_owned());
-    let done = rewrite_database(&new.join("data/openbot.db"), &from, &to).and_then(|()| rewrite_own(&new, &from, &to));
+    let db = new.join("data/openbot.db");
+    let done = (|| {
+        // Each of its own files is read first: one that can't be changes nothing.
+        let own = read_own(&new, &from, &to)?;
+        rewrite_database(&db, &from, &to)?;
+        if let Err(e) = write_own(&own, |(_, _, changed)| changed) {
+            // Everything goes back to naming the old folder, as the folder does.
+            write_own(&own, |(_, was, _)| was).ok();
+            if let Err(back) = rewrite_database(&db, &to, &from) {
+                eprintln!("The engine's database still names {to}. {back:#}")
+            }
+            return Err(e);
+        }
+        Ok(())
+    })();
     if let Err(e) = done {
         // The paths still name the old folder, so it goes back to where they point.
         fs::rename(&new, &old).ok();
@@ -115,7 +129,11 @@ fn rewrite_database(db: &Path, from: &str, to: &str) -> Result<()> {
 }
 
 /// Mochis's own files: the window's rules and stars, and the others beside them.
-fn rewrite_own(root: &Path, from: &str, to: &str) -> Result<()> {
+/// Its own files that name the old folder: each, as it was, and as it will be.
+type Own = Vec<(PathBuf, Vec<u8>, Vec<u8>)>;
+
+fn read_own(root: &Path, from: &str, to: &str) -> Result<Own> {
+    let mut own = vec![];
     for entry in fs::read_dir(root)? {
         let path = entry?.path();
         if path.extension().is_none_or(|e| e != "json") {
@@ -127,11 +145,20 @@ fn rewrite_own(root: &Path, from: &str, to: &str) -> Result<()> {
         }
         let mut value: Value = serde_json::from_str(&text).with_context(|| format!("Couldn't read {}", path.display()))?;
         replace(&mut value, from, to);
+        own.push((path, text.into_bytes(), serde_json::to_vec_pretty(&value)?))
+    }
+    Ok(own)
+}
+
+fn write_own(own: &Own, which: impl Fn(&(PathBuf, Vec<u8>, Vec<u8>)) -> &Vec<u8>) -> Result<()> {
+    for file in own {
         // Written beside it first, so the file is whole at any moment. Its permissions stay, as some are private.
-        let next = path.with_extension("json.moving");
-        fs::copy(&path, &next)?;
-        fs::write(&next, serde_json::to_vec_pretty(&value)?)?;
-        fs::rename(&next, &path)?;
+        let (path, next) = (&file.0, file.0.with_extension("json.moving"));
+        let written = fs::copy(path, &next).and_then(|_| fs::write(&next, which(file))).and_then(|()| fs::rename(&next, path));
+        if let Err(e) = written {
+            fs::remove_file(&next).ok();
+            return Err(e).with_context(|| format!("Couldn't change {}", path.display()));
+        }
     }
     Ok(())
 }
@@ -239,6 +266,28 @@ mod tests {
         assert!(relocate(&home, &home.join(".claude")).is_err());
         assert!(old.join("data/openbot.db").is_file() && !home.join(NEW).exists());
         assert_eq!(root(&home), old);
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn a_file_that_cant_be_written_takes_the_database_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("mochis-relocate-undo-{}", std::process::id()));
+        fs::remove_dir_all(&home).ok();
+        let old = home.join(OLD);
+        let from = old.to_string_lossy().into_owned();
+        fs::create_dir_all(old.join("data")).unwrap();
+        let db = old.join("data/openbot.db");
+        sqlite(&db, &format!("CREATE TABLE projection_agents (agent_json TEXT); INSERT INTO projection_agents VALUES ('{from}/agents/a');"));
+        let settings = format!("{{\"folder\": \"{from}/agents/a\"}}");
+        fs::write(old.join("window.json"), &settings).unwrap();
+        // Nothing new can be written in the folder itself, which is where each file is written first.
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o555)).unwrap();
+        let moved = relocate(&home, &home.join(".claude"));
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(moved.is_err() && !home.join(NEW).exists());
+        assert_eq!(sqlite(&db, "SELECT agent_json FROM projection_agents"), format!("{from}/agents/a"));
+        assert_eq!(fs::read_to_string(old.join("window.json")).unwrap(), settings);
         fs::remove_dir_all(&home).ok();
     }
 }

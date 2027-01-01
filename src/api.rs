@@ -51,7 +51,8 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// The engine couldn't be reached, or the connection dropped. That passes: the window connects again by itself.
+/// A read that didn't reach the engine, or whose connection dropped. That passes: the window connects again by
+/// itself, and reads everything again.
 #[derive(Debug)]
 pub struct Unreachable;
 
@@ -181,7 +182,7 @@ impl Api {
                 }
             }
         };
-        let mut response = match send() {
+        let response = match send() {
             // A connection that was kept for the next request may have just been closed. Reading
             // again does no harm, while a change could be made twice, so only reads are tried again.
             Err(_) if method == "GET" => {
@@ -189,8 +190,10 @@ impl Api {
                 send()
             }
             answer => answer,
-        }
-        .context(Unreachable)?;
+        };
+        // A read that didn't come is read again once the link is back, so it needn't be told. A change that
+        // didn't go through is, as nothing makes it again.
+        let mut response = if method == "GET" { response.context(Unreachable)? } else { response.context(Unreachable.to_string())? };
         let status = response.status();
         let bytes = response.body_mut().with_config().limit(64 << 20).read_to_vec()?;
         if !status.is_success() {
@@ -252,8 +255,54 @@ pub fn encode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
+
     #[test]
     fn encodes_url_parts() {
         assert_eq!(super::encode("a b/ç.txt"), "a%20b%2F%C3%A7.txt");
+    }
+
+    /// An engine that lets the window sign in, then drops every connection without answering.
+    fn dropping() -> super::Api {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut to = stream.unwrap();
+                let mut from = BufReader::new(to.try_clone().unwrap());
+                let mut first = String::new();
+                from.read_line(&mut first).unwrap_or(0);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if from.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(size) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = size.trim().parse().unwrap()
+                    }
+                }
+                std::io::Read::read_exact(&mut from, &mut vec![0; length]).ok();
+                let body = match first.split(' ').nth(1).unwrap_or_default() {
+                    "/v1/compatibility" => br#"{"appVersion": "1", "capabilities": []}"#.to_vec(),
+                    "/v1/auth/login" => br#"{"sessionToken": "t"}"#.to_vec(),
+                    _ => continue,
+                };
+                write!(to, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                to.write_all(&body).unwrap()
+            }
+        });
+        super::Api::connect(&url, "secret").unwrap()
+    }
+
+    #[test]
+    fn only_a_change_that_didnt_go_through_is_told() {
+        let api = dropping();
+        // A read is read again once the link is back.
+        let read = api.get::<serde_json::Value>("/v1/bots").unwrap_err();
+        assert!(read.is::<super::Unreachable>(), "{read:#}");
+        // A change isn't made again, so it is told, in the same words.
+        let change = api.send("POST", "/v1/bots", Some(serde_json::json!({"name": "Ada"}))).unwrap_err();
+        assert!(!change.is::<super::Unreachable>() && format!("{change:#}").starts_with("The engine didn't answer"), "{change:#}");
     }
 }
