@@ -259,24 +259,42 @@ impl State {
 
     /// Puts a copy of the picture shown in Downloads, and shows it there.
     pub fn download_picture(&mut self) {
-        let (Some(viewing), Some(app)) = (&self.viewing, self.app.clone()) else { return };
+        let Some(viewing) = &self.viewing else { return };
         let item = viewing.item().clone();
         let api = self.link.as_ref().map(|l| l.api.clone());
+        self.download(item.name.clone(), move || match &item.source {
+            Source::Attachment { id, .. } => fetch(&api.context("No engine")?, id, &item.name),
+            Source::File(path, _) => Ok(path.clone()),
+        })
+    }
+
+    /// Saves a copy of one of the open bot's files in Downloads: the file itself when it is on this Mac, or one
+    /// fetched from the Mac the bot is on.
+    pub fn download_file(&mut self, path: &Path) {
+        let here = if self.is_gateway() { Some(path.to_path_buf()) } else { self.shared(path) };
+        let (gateway, bot, path) = (self.macs.gateway.clone(), self.open_bot().map(|b| b.id.clone()), path.to_path_buf());
+        self.download(path.to_string_lossy().into_owned(), move || match (here, gateway, bot) {
+            (Some(here), ..) => Ok(here),
+            (None, Some(gateway), Some(bot)) => gateway.fetch(&bot, &path),
+            _ => anyhow::bail!("It isn't on this Mac"),
+        })
+    }
+
+    /// Copies what `get` finds into Downloads, under a name nothing there has, and shows it in the Finder.
+    fn download(&mut self, name: String, get: impl FnOnce() -> Result<PathBuf> + Send + 'static) {
+        let Some(app) = self.app.clone() else { return };
+        let name = plain_name(&name);
         std::thread::spawn(move || {
             let saved = (|| -> Result<PathBuf> {
-                let from = match &item.source {
-                    Source::Attachment { id, .. } => fetch(&api.context("No engine")?, id, &item.name)?,
-                    Source::File(path, _) => path.clone(),
-                };
+                let from = get()?;
                 let downloads = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads");
-                let to = free_name(&downloads, &plain_name(&item.name));
+                let to = free_name(&downloads, &name);
                 std::fs::copy(&from, &to)?;
                 Ok(to)
             })();
             app.update(move |s: &mut State, tx: &mut rune::Tx| {
-                match saved.and_then(|to| tx.reveal_path(&to).map_err(|e| anyhow::anyhow!("{e}"))) {
-                    Ok(()) => {}
-                    Err(e) => s.notice = Some(format!("Couldn't download {}. {e:#}", item.name)),
+                if let Err(e) = saved.and_then(|to| tx.reveal_path(&to).map_err(|e| anyhow::anyhow!("{e}"))) {
+                    s.notice = Some(format!("Couldn't download {name}. {e:#}"))
                 }
                 tx.instant()
             })

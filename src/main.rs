@@ -824,6 +824,29 @@ mod tests {
     }
 
     #[test]
+    fn right_clicking_a_file_opens_its_menu() {
+        let mut window = window("memory", false);
+        let (path, starred) = ("/Users/me/Ada/review.pdf", |w: &Runtime<State>| w.state.prefs.starred.iter().any(|p| **p == *"/Users/me/Ada/review.pdf"));
+        assert!(starred(&window));
+        let (x, y) = middle(&window, &format!("file-{path}"));
+        window.secondary_down(x, y);
+        window.secondary_up(x, y);
+        window.frame(0.016);
+        assert_eq!(window.state.file_menu.as_ref().map(|(p, ..)| p.clone()), Some(path.into()));
+        let items = ["Open", "Download", "Show in Finder", "Copy path", "Move to Trash"];
+        assert!(items.iter().all(|name| !window.find_all_by_role("menuitem", name).is_empty()), "{items:?}");
+        window.click_by_role("menuitem", "Move to Trash");
+        window.frame(0.016);
+        assert!(window.state.file_menu.is_none());
+        let asked = window.take_trash_requests();
+        assert_eq!(asked.iter().map(|r| r.paths.clone()).collect::<Vec<_>>(), [vec![std::path::PathBuf::from(path)]]);
+        window.complete_trash(asked[0].id, Ok(()));
+        window.frame(0.016);
+        // It leaves the list, and its star with it.
+        assert!(!window.state.files.iter().any(|f| f.path == std::path::Path::new(path)) && !starred(&window));
+    }
+
+    #[test]
     fn signing_in_is_asked_only_once_it_is_checked() {
         let mut window = window("sign-in", true);
         let shown = |window: &mut Runtime<State>| {

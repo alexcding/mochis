@@ -104,6 +104,10 @@ pub const SCENES: &[Scene] = &[
         }
     }),
     ("memory", |s| panel(s, Panel::Memory)),
+    ("file-menu", |s| {
+        panel(s, Panel::Memory);
+        s.file_menu = Some(("/Users/me/Ada/costs.csv".into(), 900.0, 560.0))
+    }),
     ("routine", |s| panel(s, Panel::Routine("r1".into()))),
     ("screen", |s| panel(s, Panel::Screen)),
     ("pinned", |s| {

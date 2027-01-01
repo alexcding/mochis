@@ -617,6 +617,7 @@ fn library(s: &State, k: &Kit, bot: &Bot, layer: &mut Vec<El>) -> El {
     let found = s.files.iter().filter(|f| f.name.to_lowercase().contains(&words));
     let (first, rest): (Vec<_>, Vec<_>) = found.partition(|f| starred(f));
     let rows: Vec<El> = first.into_iter().chain(rest).take(100).map(|f| file(s, k, f, starred(f), layer)).collect();
+    file_menu(s, k, layer);
     let search = TextInput::new(&s.file_search).plain().label("Search files").placeholder("Search").width(None).on_edit(|s: &mut State| &mut s.file_search);
     let search = row()
         .w_full()
@@ -648,45 +649,99 @@ fn library(s: &State, k: &Kit, bot: &Bot, layer: &mut Vec<El>) -> El {
     col().w_full().gap(4.0).child(row().w_full().pt(10.0).child(search)).child(head).child(body)
 }
 
-/// One file. Its age, menu and star show while the pointer is over it.
 /// What rune can show, of what a bot may make.
 const PICTURES: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
 
-/// A picture file that is on this Mac: on the gateway itself, or kept the same here.
-fn picture_here(s: &State, f: &File) -> Option<std::path::PathBuf> {
-    PICTURES.contains(&extension(&f.name).as_str()).then_some(())?;
+/// A file of the open bot on this Mac: on the gateway itself, or kept the same here.
+fn file_here(s: &State, f: &File) -> Option<std::path::PathBuf> {
     if s.is_gateway() { Some(f.path.clone()) } else { s.shared(&f.path) }
 }
 
+/// A picture file that is on this Mac, to show in the window.
+fn picture_here(s: &State, f: &File) -> Option<crate::pictures::Item> {
+    PICTURES.contains(&extension(&f.name).as_str()).then_some(())?;
+    Some(crate::pictures::Item { name: f.name.clone(), source: crate::pictures::Source::File(file_here(s, f)?, f.changed) })
+}
+
+/// Opens a file: a picture in the window, anything else in its own app.
+fn open_file(s: &mut State, tx: &mut rune::Tx, f: &File) {
+    match picture_here(s, f) {
+        Some(item) => {
+            s.view_pictures(vec![item], 0);
+            tx.focus_when_shown("pictures", false)
+        }
+        None => show_file(s, tx, &f.path, true),
+    }
+}
+
+/// What can be done with a file, in its menu and in the one a right click opens.
+fn file_items(s: &State, k: &Kit, f: &File, menu: Menu) -> Menu {
+    let icon = |icon| rune::icon(icon, 17.0).color(k.c.icon_muted);
+    let here = file_here(s, f);
+    let item = |title: &str, glyph, act: Box<dyn Fn(&mut State, &mut rune::Tx)>| {
+        MenuItem::new(title).lead(icon(glyph)).on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
+            (s.menu, s.file_menu) = (None, None);
+            act(s, tx)
+        })
+    };
+    let (open, download, find, copy) = (f.clone(), f.path.clone(), f.path.clone(), f.path.to_string_lossy().into_owned());
+    let menu = menu
+        .item(item("Open", &glyphs::ARROW_RIGHT, Box::new(move |s, tx| open_file(s, tx, &open))))
+        .item(item("Download", &super::DOWNLOAD, Box::new(move |s, _| s.download_file(&download))))
+        .item(item(if here.is_some() { "Show in Finder" } else { "Copy to this Mac" }, &super::FOLDER, Box::new(move |s, tx| show_file(s, tx, &find, false))))
+        .item(item("Copy path", &glyphs::COPY, Box::new(move |_, tx| tx.copy(copy.clone()))));
+    // Only one that is here can go to the Trash. A copy kept the same as the gateway's takes that one along.
+    let Some(here) = here else { return menu };
+    let gone = f.path.clone();
+    menu.custom(row().w_full().px(8.0).py(5.0).role("separator").child(theme::hairline(k))).item(
+        item("Move to Trash", &super::TRASH, Box::new(move |_, tx| {
+            let gone = gone.clone();
+            let trashed = tx.trash_paths([&here], move |s: &mut State, done, _| match done {
+                Ok(()) => {
+                    s.files.retain(|f| f.path != gone);
+                    let path = gone.to_string_lossy();
+                    if s.prefs.starred.iter().any(|p| **p == *path) {
+                        crate::prefs::toggle(&mut s.prefs.starred, &path);
+                        s.save_prefs()
+                    }
+                }
+                Err(e) => s.notice = Some(format!("Couldn't move it to the Trash. {e}")),
+            });
+            if let Err(e) = trashed {
+                eprintln!("trash: {e}")
+            }
+        }))
+        .danger(true),
+    )
+}
+
+/// The menu a right click on a file opens, where it was clicked.
+fn file_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let Some((path, x, y)) = &s.file_menu else { return };
+    let Some(f) = s.files.iter().find(|f| f.path == *path) else { return };
+    let menu = Menu::new("file-context").at(*x, *y).open(true).min_width(180.0).on_close(|s: &mut State| s.file_menu = None);
+    file_items(s, k, f, menu).build_overlay(&theme::menu(k), layer)
+}
+
+/// One file. Its age, menu and star show while the pointer is over it.
 fn file(s: &State, k: &Kit, f: &File, starred: bool, layer: &mut Vec<El>) -> El {
     let path = f.path.to_string_lossy().into_owned();
-    let picture = picture_here(s, f);
-    let lead = match picture.as_ref().map(|here| s.pictures.file(s, here, f.changed)) {
+    let lead = match picture_here(s, f).map(|item| item.small(s)) {
         Some(Some((pixels, _))) => super::chat::outline(el().size(24.0, 24.0).radius(6.0).pixels_fit(&pixels, rune::SurfaceFit::Fill), 6.0, 0.5, k.c.border_muted),
         Some(None) => el().size(24.0, 24.0).radius(6.0).fill(k.c.layer_02),
         None => rune::icon(&super::FILE, 18.0).color(tint(&f.name, k)),
     };
-    let viewed = picture.map(|here| crate::pictures::Item { name: f.name.to_string(), source: crate::pictures::Source::File(here, f.changed) });
     let key = format!("file-menu-{path}");
-    let (open, find, copy, star, toggled) = (f.path.clone(), f.path.clone(), path.clone(), path.clone(), key.clone());
-    let icon = |icon| rune::icon(icon, 17.0).color(k.c.icon_muted);
-    let is_open = s.menu.as_deref() == Some(&key);
+    let (open, right, star, toggled) = (f.clone(), f.path.clone(), path.clone(), key.clone());
+    let is_open = s.menu.as_deref() == Some(&key) || s.file_menu.as_ref().is_some_and(|(p, ..)| *p == f.path);
     let menu = Menu::new(key.clone())
         .trigger(small(&super::MORE, "More", |_| {}, k).key(format!("{key}-open")))
-        .open(is_open)
+        .open(s.menu.as_deref() == Some(&key))
         .placement(Placement::BottomEnd)
         .min_width(180.0)
         .on_toggle(move |s: &mut State| s.menu = if s.menu.is_none() { Some(toggled.clone()) } else { None })
-        .on_close(|s: &mut State| s.menu = None)
-        .item(MenuItem::new(if s.is_gateway() || s.shared(&f.path).is_some() { "Show in Finder" } else { "Copy to this Mac" }).lead(icon(&super::FOLDER)).on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
-            s.menu = None;
-            show_file(s, tx, &find, false)
-        }))
-        .item(MenuItem::new("Copy path").lead(icon(&glyphs::COPY)).on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
-            s.menu = None;
-            tx.copy(copy.clone())
-        }))
-        .build(&super::theme::menu(k), layer);
+        .on_close(|s: &mut State| s.menu = None);
+    let menu = file_items(s, k, f, menu).build(&super::theme::menu(k), layer);
     let shown = |el: El| if is_open { el } else { el.group_opacity(0.0, 1.0) };
     let mark = small(if starred { &super::STARRED } else { &super::STAR }, if starred { "Remove star" } else { "Star" }, move |s| {
         crate::prefs::toggle(&mut s.prefs.starred, &star);
@@ -706,13 +761,10 @@ fn file(s: &State, k: &Kit, f: &File, starred: bool, layer: &mut Vec<El>) -> El 
         .role("button")
         .label(&*f.name)
         .focusable(true)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| match &viewed {
-            Some(item) => {
-                s.view_pictures(vec![item.clone()], 0);
-                tx.focus_when_shown("pictures", false)
-            }
-            None => show_file(s, tx, &open, true),
-        })
+        // Lit while its menu is open, as a right-clicked row is in the Finder.
+        .fill(if s.file_menu.as_ref().is_some_and(|(p, ..)| *p == f.path) { k.c.hover } else { Color::TRANSPARENT })
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| open_file(s, tx, &open))
+        .on_secondary_press(move |s: &mut State, at, _| (s.menu, s.file_menu) = (None, Some((right.clone(), at.x, at.y))))
         .child(lead)
         .child(label(&f.name, k.ty.ui, k.c.text_base).truncate().grow(1.0).min_w(0.0))
         .child(shown(label(age(f.changed), k.ty.small, k.c.text_faint)))

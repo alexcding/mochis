@@ -315,6 +315,8 @@ pub struct State {
     pub permission: Option<rune_notify::Permission>,
     /// The open select or menu.
     pub menu: Option<String>,
+    /// The library file whose menu a right click opened, and where.
+    pub file_menu: Option<(PathBuf, f32, f32)>,
     pub notice: Option<String>,
     /// The version of an update that has downloaded and waits to be installed.
     pub update_ready: Option<String>,
@@ -436,6 +438,7 @@ impl State {
             rule: None,
             permission: None,
             menu: None,
+            file_menu: None,
             notice: None,
             update_ready: None,
             update_sure: false,
