@@ -13,7 +13,8 @@ pub const SCENES: &[Scene] = &[
     ("pictures", pictures),
     ("picture-large", |s| {
         pictures(s);
-        s.viewing = Some(crate::pictures::Viewing { id: "wide".into(), name: "view.jpg".into(), whole: None })
+        let item = |id: &str, name: &str| crate::pictures::Item { name: name.into(), source: crate::pictures::Source::Attachment { id: id.into(), size: 0 } };
+        s.viewing = Some(crate::pictures::Viewing { items: vec![item("tall", "poster.png"), item("wide", "view.jpg"), item("coming", "map.png")], at: 1, whole: None })
     }),
     ("waiting", waiting),
     ("question", |s| {

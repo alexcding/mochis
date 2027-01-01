@@ -5,7 +5,7 @@ use crate::forms::INTRODUCTION;
 use crate::state::{Chat, Offer, Panel, Reply, State, Typed};
 use crate::types::*;
 use rune::{Color, El, ScrollSpec, col, el, row};
-use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Markdown, MarkdownStyle, Menu, MenuItem, Placement, TextArea, TextInput, glyphs};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Markdown, MarkdownStyle, Menu, MenuItem, Placement, TextArea, TextInput, glyphs};
 
 /// The widest the chat gets, and a bubble in it.
 const COLUMN: f32 = 800.0;
@@ -411,7 +411,7 @@ fn message(s: &State, k: &Kit, m: &Message, author: Option<&Author>, more: bool,
         let new = lines.starts(Side::User, &m.created_at, k);
         let (fill, ink) = own_colors(s, k);
         let mut out = col().key(key).w_full().items_end().gap(3.0).children(quoted);
-        out = out.children(m.attachments.iter().map(|a| attached(s, k, a)));
+        out = out.children(attachments(s, k, m, true));
         if !m.text.is_empty() {
             let words = found(s, k, m, theme::mine(k, fill)).corners([ROUND, joint(!new), joint(more), ROUND]).child(said(s, k, &m.text, ink));
             out = out.child(theme::room().justify_end().child(words))
@@ -434,7 +434,7 @@ fn message(s: &State, k: &Kit, m: &Message, author: Option<&Author>, more: bool,
         }
         out = out.child(line)
     }
-    out = out.children(m.attachments.iter().map(|a| attached(s, k, a)));
+    out = out.children(attachments(s, k, m, false));
     if !m.reactions.is_empty() {
         let all: Vec<&str> = m.reactions.iter().map(|r| r.emoji.as_str()).collect();
         out = out.child(row().pl(8.0).child(label(all.join(" "), k.ty.small, k.c.text_base)))
@@ -626,68 +626,124 @@ fn line(k: &Kit, key: String, words: &str) -> El {
     row().key(key).w_full().py(3.0).justify_center().child(words)
 }
 
-/// A picture shown large over the chat, fitting the window. Escape or a click beside it closes it.
-pub fn picture_view(s: &State, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
-    let Some(viewing) = &s.viewing else { return };
-    let shown = viewing.whole.clone().or_else(|| s.pictures.get(s, &viewing.id));
+/// The pictures shown large, over the whole window: the name and what can be done with it at the top, the
+/// picture in the middle, and the others that came with it under it. Escape closes it, and the arrows go
+/// through them.
+pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
+    use crate::pictures::fit_in;
+    let Some(viewing) = &s.viewing else { return el() };
+    let (item, count, at) = (viewing.item(), viewing.items.len(), viewing.at);
+    let button = |key: &'static str, glyph: &'static rune::Icon, words: &'static str, press: fn(&mut State)| {
+        row().key(key).size(36.0, 36.0).center().radius(10.0).hover_fill(k.c.hover).role("button").label(words).help(words).focusable(true).on_press(press).child(rune::icon(glyph, 20.0).color(k.c.icon_muted))
+    };
+    // From the right of the window's own buttons.
+    let top = row()
+        .key("picture-top")
+        .w_full()
+        .h(60.0)
+        .pl(84.0)
+        .pr(14.0)
+        .gap(10.0)
+        .center_y()
+        .window_drag()
+        .child(rune::icon(&glyphs::FILE_IMAGE, 18.0).color(k.c.icon_muted))
+        .child(label(&item.name, k.ty.ui_medium, k.c.text_base).truncate().grow(1.0).min_w(0.0))
+        .child(button("picture-download", &super::DOWNLOAD, "Download", State::download_picture))
+        .child(button("picture-close", &glyphs::CLOSE, "Close", |s| s.viewing = None));
+    let strip = if count > 1 { 64.0 } else { 0.0 };
+    let (room_w, room_h) = ((window.0 - 160.0).max(200.0), (window.1 - 60.0 - 40.0 - strip - 96.0).max(160.0));
+    let shown = viewing.whole.clone().or_else(|| item.small(s));
     let [w, h] = shown.as_ref().map_or([0, 0], |(_, size)| *size);
-    let (width, height) = crate::pictures::fit_in(w as f32, h as f32, (window.0 - 120.0).max(240.0), (window.1 - 180.0).max(180.0));
-    let picture = el().key("picture-large").size(width, height).clip_rounded(ROUND);
-    let picture = match shown {
-        Some((pixels, _)) => picture.child(el().size(width, height).pixels(&pixels)),
+    let (width, height) = fit_in(w as f32, h as f32, room_w, room_h);
+    let picture = el().key("picture-large").size(width, height).radius(16.0);
+    let picture = match &shown {
+        Some((pixels, _)) => outline(picture.pixels(pixels), 16.0, 0.5, k.c.border_muted),
         None => picture.fill(k.c.layer_02),
     };
-    let (id, name) = (viewing.id.clone(), viewing.name.clone());
-    let open = row()
-        .key("picture-open")
-        .px(10.0)
-        .h(28.0)
-        .center_y()
-        .radius(8.0)
-        .hover_fill(k.c.hover)
-        .role("button")
-        .label("Open in Preview")
+    let caption = if count > 1 { format!("{} · {} / {count}", item.name, at + 1) } else { item.name.clone() };
+    let thumbs = viewing.items.iter().enumerate().map(|(i, other)| {
+        let on = i == at;
+        let thumb = el().key(format!("picture-thumb-{i}")).size(48.0, 48.0).radius(10.0).role("button").label(&other.name).focusable(true).on_press(move |s: &mut State| s.pick_picture(i));
+        let thumb = match other.small(s) {
+            Some((pixels, _)) => thumb.pixels_fit(&pixels, rune::SurfaceFit::Fill),
+            None => thumb.fill(k.c.layer_02),
+        };
+        // The one shown has a ring, as Grok draws it.
+        if on { outline(thumb, 10.0, 2.0, k.c.text_base) } else { outline(thumb, 10.0, 0.5, k.c.border_muted) }
+    });
+    let middle = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .gap(20.0)
+        .child(picture)
+        .child(label(caption, k.ty.small, k.c.text_muted))
+        .children((count > 1).then(|| row().key("picture-strip").gap(10.0).children(thumbs)));
+    col()
+        .key("pictures")
+        .w_full()
+        .h_full()
+        .fill(k.c.bg_base)
         .focusable(true)
-        .on_press(move |s: &mut State| s.open_attachment(id.clone(), name.clone()))
-        .child(label("Open in Preview", k.ty.small_medium, k.c.text_accent));
-    let below = row().w_full().h(40.0).px(6.0).gap(8.0).center_y().child(label(&viewing.name, k.ty.small, k.c.text_muted).truncate().grow(1.0).min_w(0.0)).child(open);
-    Dialog::new("picture", &viewing.name)
-        .header(false)
-        .width(width + 16.0)
-        .fit()
-        .body_padded(false)
-        .open(true)
-        .on_close(|s: &mut State| s.viewing = None)
-        .child(col().w_full().px(8.0).pt(8.0).child(picture).child(below))
-        .build(k, layer)
+        // Before the arrows move the focus, as they would otherwise.
+        .on_key_preview(|s: &mut State, event, _| {
+            match event.key {
+                rune::Key::Escape => s.viewing = None,
+                rune::Key::Left => s.step_picture(-1),
+                rune::Key::Right => s.step_picture(1),
+                _ => return false,
+            }
+            true
+        })
+        .child(top)
+        .child(el().w_full().h(0.5).fill(k.c.border_muted))
+        .child(middle)
 }
 
-/// A file that came with a message: its picture, if it is one, or else its name.
-fn attached(s: &State, k: &Kit, a: &crate::types::Attachment) -> El {
-    if a.preview_kind != "image" {
-        return chip(k, &a.name);
+/// A hairline around a picture, drawn over it, since the picture covers a border of its own.
+pub fn outline(picture: El, radius: f32, width: f32, color: Color) -> El {
+    picture.child(el().absolute(0.0, 0.0).w_full().h_full().radius(radius).border(width, color))
+}
+
+/// A message's pictures in a row, all as tall, and its other files as chips.
+fn attachments(s: &State, k: &Kit, m: &Message, mine: bool) -> Vec<El> {
+    use crate::pictures::{Item, Source, TALL, tile_width};
+    let (pictures, others): (Vec<&Attachment>, Vec<&Attachment>) = m.attachments.iter().partition(|a| a.preview_kind == "image");
+    let items: Vec<Item> = pictures.iter().map(|a| Item { name: a.name.clone(), source: Source::Attachment { id: a.id.clone(), size: a.size } }).collect();
+    let tiles: Vec<El> = pictures
+        .iter()
+        .enumerate()
+        .map(|(at, a)| {
+            let shown = s.pictures.attachment(s, &a.id);
+            let [w, h] = shown.as_ref().map_or([a.width, a.height], |(_, size)| *size);
+            let items = items.clone();
+            let tile = el()
+                .key(format!("picture-{}", a.id))
+                .size(tile_width(w as f32, h as f32), TALL)
+                .radius(12.0)
+                .role("button")
+                .label(&a.name)
+                .focusable(true)
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.view_pictures(items.clone(), at);
+                    tx.focus_when_shown("pictures", false)
+                });
+            let tile = match shown {
+                Some((pixels, _)) => tile.pixels_fit(&pixels, rune::SurfaceFit::Fill),
+                None => tile.fill(k.c.layer_02),
+            };
+            outline(tile, 12.0, 0.5, k.c.border_muted)
+        })
+        .collect();
+    let mut out = vec![];
+    if !tiles.is_empty() {
+        let line = row().key(format!("pictures-{}", m.id)).w_full().flex_wrap().gap(8.0).children(tiles);
+        out.push(if mine { line.justify_end() } else { line })
     }
-    let image = s.pictures.get(s, &a.id);
-    let (width, height) = match &image {
-        Some((_, [w, h])) => (*w as f32, *h as f32),
-        None => (a.width as f32, a.height as f32),
-    };
-    let (width, height) = crate::pictures::fit(width, height);
-    let (id, name, size) = (a.id.clone(), a.name.clone(), a.size);
-    let frame = el()
-        .key(format!("picture-{}", a.id))
-        .size(width, height)
-        .radius(ROUND)
-        .clip_rounded(ROUND)
-        .border(0.5, k.c.border_muted)
-        .role("button")
-        .label(&a.name)
-        .focusable(true)
-        .on_press(move |s: &mut State| s.view_picture(id.clone(), name.clone(), size));
-    match image {
-        Some((pixels, _)) => frame.child(el().size(width, height).pixels(&pixels)),
-        None => frame.fill(k.c.layer_02),
-    }
+    // Each only as wide as its name.
+    out.extend(others.into_iter().map(|a| if mine { chip(k, &a.name) } else { row().child(chip(k, &a.name)) }));
+    out
 }
 
 fn chip(k: &Kit, name: &str) -> El {

@@ -467,13 +467,24 @@ mod tests {
     #[test]
     fn a_picture_opens_large_and_closes() {
         let mut window = window("pictures", false);
-        window.click("picture-wide");
+        window.click("picture-tall");
         window.frame(0.016);
-        assert_eq!(window.state.viewing.as_ref().map(|v| v.name.as_str()), Some("view.jpg"));
-        assert!(window.find("picture-large").is_some() && window.find("picture-open").is_some());
+        window.frame(0.016);
+        assert_eq!(window.presented_focus_key(), Some("pictures"));
+        let at = |window: &Runtime<State>| window.state.viewing.as_ref().map(|v| (v.item().name.clone(), v.at, v.items.len()));
+        // The message's pictures, and not its PDF.
+        assert_eq!(at(&window), Some(("poster.png".into(), 0, 2)));
+        assert!(["picture-large", "picture-download", "picture-thumb-1"].iter().all(|k| window.find(k).is_some()));
+        window.key(rune::Key::Right.into());
+        window.frame(0.016);
+        assert_eq!(at(&window), Some(("map.png".into(), 1, 2)));
+        window.key(rune::Key::Right.into());
+        window.frame(0.016);
+        window.click("picture-thumb-1");
+        assert_eq!(at(&window), Some(("map.png".into(), 1, 2)));
         window.key(rune::Key::Escape.into());
         window.frame(0.016);
-        assert!(window.state.viewing.is_none() && window.find("picture-large").is_none());
+        assert!(window.state.viewing.is_none() && window.find("picture-large").is_none() && window.find("picture-tall").is_some());
     }
 
     #[test]

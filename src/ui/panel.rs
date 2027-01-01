@@ -649,8 +649,24 @@ fn library(s: &State, k: &Kit, bot: &Bot, layer: &mut Vec<El>) -> El {
 }
 
 /// One file. Its age, menu and star show while the pointer is over it.
+/// What rune can show, of what a bot may make.
+const PICTURES: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+
+/// A picture file that is on this Mac: on the gateway itself, or kept the same here.
+fn picture_here(s: &State, f: &File) -> Option<std::path::PathBuf> {
+    PICTURES.contains(&extension(&f.name).as_str()).then_some(())?;
+    if s.is_gateway() { Some(f.path.clone()) } else { s.shared(&f.path) }
+}
+
 fn file(s: &State, k: &Kit, f: &File, starred: bool, layer: &mut Vec<El>) -> El {
     let path = f.path.to_string_lossy().into_owned();
+    let picture = picture_here(s, f);
+    let lead = match picture.as_ref().map(|here| s.pictures.file(s, here, f.changed)) {
+        Some(Some((pixels, _))) => super::chat::outline(el().size(24.0, 24.0).radius(6.0).pixels_fit(&pixels, rune::SurfaceFit::Fill), 6.0, 0.5, k.c.border_muted),
+        Some(None) => el().size(24.0, 24.0).radius(6.0).fill(k.c.layer_02),
+        None => rune::icon(&super::FILE, 18.0).color(tint(&f.name, k)),
+    };
+    let viewed = picture.map(|here| crate::pictures::Item { name: f.name.to_string(), source: crate::pictures::Source::File(here, f.changed) });
     let key = format!("file-menu-{path}");
     let (open, find, copy, star, toggled) = (f.path.clone(), f.path.clone(), path.clone(), path.clone(), key.clone());
     let icon = |icon| rune::icon(icon, 17.0).color(k.c.icon_muted);
@@ -690,8 +706,14 @@ fn file(s: &State, k: &Kit, f: &File, starred: bool, layer: &mut Vec<El>) -> El 
         .role("button")
         .label(&*f.name)
         .focusable(true)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| show_file(s, tx, &open, true))
-        .child(rune::icon(&super::FILE, 18.0).color(tint(&f.name, k)))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| match &viewed {
+            Some(item) => {
+                s.view_pictures(vec![item.clone()], 0);
+                tx.focus_when_shown("pictures", false)
+            }
+            None => show_file(s, tx, &open, true),
+        })
+        .child(lead)
         .child(label(&f.name, k.ty.ui, k.c.text_base).truncate().grow(1.0).min_w(0.0))
         .child(shown(label(age(f.changed), k.ty.small, k.c.text_faint)))
         .child(shown(menu))

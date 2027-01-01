@@ -49,6 +49,7 @@ icons! {
     REPLY = "bots-reply" r#"<path d="M6.5 4L3 7.5L6.5 11M3 7.5H9.5A3.5 3.5 0 0 1 13 11V12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     TRASH = "bots-trash" r#"<path d="M3 4.5H13M6.2 4.5V3H9.8V4.5M4.3 4.5L4.9 13H11.1L11.7 4.5M6.8 7V10.6M9.2 7V10.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     UP = "bots-up" r#"<path d="M8 13V3M4 7L8 3L12 7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
+    DOWNLOAD = "bots-download" r#"<path d="M8 2.6V9.8M5 6.9L8 9.9L11 6.9M2.8 10.4V11.8Q2.8 13.2 4.2 13.2H11.8Q13.2 13.2 13.2 11.8V10.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     DOWN = "bots-down" r#"<path d="M8 3V13M4 9L8 13L12 9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     PIN = "bots-pin" r#"<path d="M9.7 2.5L13.5 6.3L10.9 7.3L10.2 11L5 5.8L8.7 5.1ZM7.4 8.6L3 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     FOLDER = "bots-folder" r#"<path d="M2 11.5V4.5Q2 3.3 3.2 3.3H5.8L7.4 5H12.8Q14 5 14 6.2V11.5Q14 12.7 12.8 12.7H3.2Q2 12.7 2 11.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#;
@@ -188,8 +189,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     settings::view(s, &k, cx.window_size(), &mut layer);
     market::view(s, &k, cx.window_size(), &mut layer);
     sidebar::jump(s, &k, cx.window_size(), &mut layer);
-    chat::picture_view(s, &k, cx.window_size(), &mut layer);
     s.faces.open(s.open_bot().map(|b| b.id.as_str()));
+    // Pictures shown large fill the window, as the gateway's screen does.
+    if s.viewing.is_some() {
+        return rune_kit::root(chat::pictures(s, &k, cx.window_size()), vec![]).on_window_focus(focus);
+    }
     // The gateway's screen fills the window.
     if let Some(look) = s.look.as_ref().filter(|_| s.look_shown()) {
         return rune_kit::root(panel::look(s, &k, look, cx.window_size()), vec![]).on_window_focus(focus);

@@ -1,11 +1,12 @@
-//! The pictures that come with messages, shown in the chat as they are. The engine makes a preview of
-//! each, which also reaches a Mac that uses a gateway, through its door.
+//! Pictures: those that come with messages, from the preview the engine makes of each (which also reaches a
+//! Mac that uses a gateway, through its door), and the bots' own picture files that are on this Mac. They are
+//! drawn small in the chat and the library, and one at a time large, over the whole window.
 use crate::api::{Api, encode};
 use crate::state::State;
-use anyhow::{Context, Result};
-use rune::{ImageCache, Pixels};
+use anyhow::{Context, Result, bail};
+use rune::{AppHandle, ImageCache, Pixels};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -13,16 +14,22 @@ use std::time::{Duration, Instant};
 const AGAIN: Duration = Duration::from_secs(30);
 /// How many are kept. Each is up to 768 pixels a side, and one let go is fetched again when it is seen.
 const KEPT: usize = 100;
+/// The longest side of a picture kept for the library. A photo there can be far larger.
+const SMALL: u32 = 256;
+/// Above this, a file isn't read to be shown: it could take a lot of memory.
+const WHOLE: u64 = 20 << 20;
+
+/// What a picture is, and its size, once it is here.
+pub type Shown = (Pixels, [u32; 2]);
 
 enum Picture {
     Coming,
-    /// Its pixels, and how large it is.
     Here(Pixels, [u32; 2]),
     Missing(Instant),
 }
 
-/// Kept by attachment, since an attachment never changes. The view asks for them as it draws, so the
-/// pictures come wherever a message is shown: a chat, a group, a thread or what was found.
+/// Kept by attachment, which never changes, or by file and the time it changed. The view asks for them as it
+/// draws, so they come wherever they are shown: a chat, a group, a thread, what was found, or the library.
 #[derive(Default)]
 pub struct Pictures(Mutex<Store>);
 
@@ -34,16 +41,16 @@ struct Store {
 }
 
 impl Store {
-    fn arrived(&mut self, id: String, picture: Picture) {
+    fn arrived(&mut self, key: String, picture: Picture) {
         if matches!(picture, Picture::Here(..)) {
-            self.order.retain(|kept| *kept != id);
-            self.order.push_back(id.clone());
+            self.order.retain(|kept| *kept != key);
+            self.order.push_back(key.clone());
             while self.order.len() > KEPT {
                 let old = self.order.pop_front().unwrap_or_default();
                 self.all.remove(&old);
             }
         }
-        self.all.insert(id, picture);
+        self.all.insert(key, picture);
     }
 }
 
@@ -52,25 +59,37 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Pictures {
-    /// An attachment's picture and its size, once it has come. The first time, it is asked for.
-    pub fn get(&self, s: &State, id: &str) -> Option<(Pixels, [u32; 2])> {
+    /// An attachment's picture, once it has come. The first time, it is asked for.
+    pub fn attachment(&self, s: &State, id: &str) -> Option<Shown> {
+        let link = s.link.as_ref();
+        let (api, id_) = (link.map(|l| l.api.clone()), id.to_owned());
+        self.want(id, link.map(|l| l.app.clone()), move || preview(&api.context("No engine")?, &id_))
+    }
+
+    /// A small picture of a file on this Mac, once it has been read.
+    pub fn file(&self, s: &State, path: &Path, changed: i64) -> Option<Shown> {
+        let path_ = path.to_owned();
+        self.want(&format!("file:{changed}:{}", path.display()), s.app.clone(), move || read_small(&path_))
+    }
+
+    fn want(&self, key: &str, app: Option<AppHandle<State>>, load: impl FnOnce() -> Result<Shown> + Send + 'static) -> Option<Shown> {
         let mut store = lock(&self.0);
-        match store.all.get(id) {
+        match store.all.get(key) {
             Some(Picture::Here(pixels, size)) => return Some((pixels.clone(), *size)),
             Some(Picture::Coming) => return None,
             Some(Picture::Missing(at)) if at.elapsed() < AGAIN => return None,
             _ => {}
         }
-        let link = s.link.as_ref()?;
-        store.all.insert(id.to_owned(), Picture::Coming);
-        let (api, app, id) = (link.api.clone(), link.app.clone(), id.to_owned());
+        let app = app?;
+        store.all.insert(key.to_owned(), Picture::Coming);
+        let key = key.to_owned();
         std::thread::spawn(move || {
-            let image = preview(&api, &id);
-            if let Err(e) = &image {
+            let picture = load();
+            if let Err(e) = &picture {
                 eprintln!("A picture didn't come. {e:#}")
             }
             app.update(move |s: &mut State, tx: &mut rune::Tx| {
-                lock(&s.pictures.0).arrived(id, image.map_or_else(|_| Picture::Missing(Instant::now()), |(pixels, size)| Picture::Here(pixels, size)));
+                lock(&s.pictures.0).arrived(key, picture.map_or_else(|_| Picture::Missing(Instant::now()), |(pixels, size)| Picture::Here(pixels, size)));
                 tx.instant()
             })
         });
@@ -78,62 +97,159 @@ impl Pictures {
     }
 
     /// Puts in a picture that is already here, as the made-up states do.
-    pub fn put(&self, id: &str, pixels: Pixels) {
+    pub fn put(&self, key: &str, pixels: Pixels) {
         let (width, height) = pixels.size();
-        lock(&self.0).arrived(id.to_owned(), Picture::Here(pixels, [width, height]));
+        lock(&self.0).arrived(key.to_owned(), Picture::Here(pixels, [width, height]));
     }
 }
 
-fn preview(api: &Api, id: &str) -> Result<(Pixels, [u32; 2])> {
+fn preview(api: &Api, id: &str) -> Result<Shown> {
     read(api.file(&format!("/v1/attachments/{}/preview", encode(id)))?)
 }
 
 /// Decodes a picture, off the main thread.
-fn read(bytes: Vec<u8>) -> Result<(Pixels, [u32; 2])> {
+fn read(bytes: Vec<u8>) -> Result<Shown> {
     let image = ImageCache::new(Arc::new(|| {})).load(bytes);
     let size = image.wait().map_err(|e| anyhow::anyhow!("{e}")).context("The picture couldn't be read")?;
     Ok((image.pixels().clone(), size))
 }
 
-/// The largest a picture is drawn in the chat.
-pub const LARGEST: f32 = 280.0;
-
-/// The size to draw a picture at in the chat: as it is, or smaller to fit, never larger.
-pub fn fit(width: f32, height: f32) -> (f32, f32) {
-    fit_in(width, height, LARGEST, LARGEST)
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    if std::fs::metadata(path)?.len() > WHOLE {
+        bail!("{} is too large to show", path.display())
+    }
+    Ok(std::fs::read(path)?)
 }
 
-/// The same, within any room.
+/// A file's picture, made small: halved until it is no more than twice as large as it is kept.
+fn read_small(path: &Path) -> Result<Shown> {
+    let image = ImageCache::new(Arc::new(|| {})).load(read_file(path)?);
+    image.wait().map_err(|e| anyhow::anyhow!("{e}")).context("The picture couldn't be read")?;
+    let (mut w, mut h, mut rgba) = image.to_rgba().context("The picture has no pixels")?;
+    while w.max(h) > SMALL * 2 && w > 1 && h > 1 {
+        (rgba, w, h) = half(&rgba, w, h)
+    }
+    Ok((Pixels::from_rgba(w, h, rgba), [w, h]))
+}
+
+/// Each 2×2 square made one pixel, their average.
+fn half(rgba: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+    let (nw, nh) = (w / 2, h / 2);
+    let at = |x: u32, y: u32, c: u32| rgba[((y * w + x) * 4 + c) as usize] as u32;
+    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    for y in 0..nh {
+        for x in 0..nw {
+            for c in 0..4 {
+                out.push(((at(2 * x, 2 * y, c) + at(2 * x + 1, 2 * y, c) + at(2 * x, 2 * y + 1, c) + at(2 * x + 1, 2 * y + 1, c) + 2) / 4) as u8)
+            }
+        }
+    }
+    (out, nw, nh)
+}
+
+/// How tall the pictures are in the chat. Each is as wide as its shape makes it, within these.
+pub const TALL: f32 = 96.0;
+const NARROWEST: f32 = 56.0;
+const WIDEST: f32 = 320.0;
+
+/// How wide a picture is in the chat. One that is wider or narrower than that is cropped.
+pub fn tile_width(width: f32, height: f32) -> f32 {
+    if width <= 0.0 || height <= 0.0 {
+        return TALL * 4.0 / 3.0;
+    }
+    (TALL * width / height).clamp(NARROWEST, WIDEST)
+}
+
+/// The size to draw a picture at within some room: as it is, or smaller to fit, never larger.
 pub fn fit_in(width: f32, height: f32, room_w: f32, room_h: f32) -> (f32, f32) {
     if width <= 0.0 || height <= 0.0 {
-        return (room_w, room_w * 0.75);
+        return (room_w.min(room_h * 4.0 / 3.0), room_h.min(room_w * 0.75));
     }
     let scale = (room_w / width).min(room_h / height).min(1.0);
     ((width * scale).max(24.0), (height * scale).max(24.0))
 }
 
-/// Above this, a picture is shown large from its preview only. The whole file could take a lot of memory.
-const WHOLE: u64 = 20 << 20;
+/// Where a picture that is shown large comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    Attachment { id: String, size: u64 },
+    /// A file on this Mac, and when it changed.
+    File(PathBuf, i64),
+}
 
-/// The picture shown large over the chat, and the whole of it once it has come.
-pub struct Viewing {
-    pub id: String,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
     pub name: String,
-    pub whole: Option<(Pixels, [u32; 2])>,
+    pub source: Source,
+}
+
+impl Item {
+    /// Its picture as it is drawn small, once it is here.
+    pub fn small(&self, s: &State) -> Option<Shown> {
+        match &self.source {
+            Source::Attachment { id, .. } => s.pictures.attachment(s, id),
+            Source::File(path, changed) => s.pictures.file(s, path, *changed),
+        }
+    }
+}
+
+/// The pictures shown large, over the whole window: those of one message, or one file. The whole of the one
+/// shown comes after its small picture, as it may be larger.
+pub struct Viewing {
+    pub items: Vec<Item>,
+    pub at: usize,
+    pub whole: Option<Shown>,
+}
+
+impl Viewing {
+    pub fn item(&self) -> &Item {
+        &self.items[self.at.min(self.items.len() - 1)]
+    }
 }
 
 impl State {
-    /// Shows a picture large, over the chat. It starts from the preview, and the whole file follows.
-    pub fn view_picture(&mut self, id: String, name: String, size: u64) {
-        self.viewing = Some(Viewing { id: id.clone(), name: name.clone(), whole: None });
-        let Some(link) = self.link.clone().filter(|_| size <= WHOLE) else { return };
-        std::thread::spawn(move || {
-            let whole = fetch(&link.api, &id, &name).and_then(|path| read(std::fs::read(path)?));
-            if let Err(e) = &whole {
-                eprintln!("The whole picture didn't come. {e:#}")
+    pub fn view_pictures(&mut self, items: Vec<Item>, at: usize) {
+        if items.is_empty() {
+            return;
+        }
+        self.menu = None;
+        self.viewing = Some(Viewing { at: at.min(items.len() - 1), items, whole: None });
+        self.load_whole()
+    }
+
+    /// The next picture, or the one before, going round.
+    pub fn step_picture(&mut self, by: isize) {
+        let Some(viewing) = &mut self.viewing else { return };
+        let count = viewing.items.len() as isize;
+        viewing.at = (viewing.at as isize + by).rem_euclid(count) as usize;
+        viewing.whole = None;
+        self.load_whole()
+    }
+
+    pub fn pick_picture(&mut self, at: usize) {
+        let Some(viewing) = &self.viewing else { return };
+        self.step_picture(at as isize - viewing.at as isize)
+    }
+
+    fn load_whole(&mut self) {
+        let (Some(viewing), Some(app)) = (&self.viewing, self.app.clone()) else { return };
+        let item = viewing.item().clone();
+        let api = self.link.as_ref().map(|l| l.api.clone());
+        let whole = move || -> Result<Shown> {
+            match &item.source {
+                Source::Attachment { size, .. } if *size > WHOLE => bail!("It is too large to show whole"),
+                Source::Attachment { id, .. } => read(read_file(&fetch(&api.context("No engine")?, id, &item.name)?)?),
+                Source::File(path, _) => read(read_file(path)?),
             }
-            link.app.update(move |s: &mut State, tx: &mut rune::Tx| {
-                if let (Some(viewing), Ok(whole)) = (s.viewing.as_mut().filter(|v| v.id == id), whole) {
+        };
+        let shown = viewing.item().clone();
+        std::thread::spawn(move || {
+            let whole = whole();
+            if let Err(e) = &whole {
+                eprintln!("The whole picture isn't shown. {e:#}")
+            }
+            app.update(move |s: &mut State, tx: &mut rune::Tx| {
+                if let (Some(viewing), Ok(whole)) = (s.viewing.as_mut().filter(|v| *v.item() == shown), whole) {
                     viewing.whole = Some(whole)
                 }
                 tx.instant()
@@ -141,15 +257,26 @@ impl State {
         });
     }
 
-    /// Opens an attachment in its own app. It is fetched whole first, into a folder of its own.
-    pub fn open_attachment(&mut self, id: String, name: String) {
-        let Some(link) = self.link.clone() else { return };
+    /// Puts a copy of the picture shown in Downloads, and shows it there.
+    pub fn download_picture(&mut self) {
+        let (Some(viewing), Some(app)) = (&self.viewing, self.app.clone()) else { return };
+        let item = viewing.item().clone();
+        let api = self.link.as_ref().map(|l| l.api.clone());
         std::thread::spawn(move || {
-            let answer = fetch(&link.api, &id, &name);
-            link.app.update(move |s: &mut State, tx: &mut rune::Tx| {
-                // Asked for by the user, so it is said even when the link is down.
-                if let Err(e) = answer.and_then(|path| tx.open_path(&path).map_err(|e| anyhow::anyhow!("{e}"))) {
-                    s.notice = Some(format!("Couldn't open {name}. {e:#}"))
+            let saved = (|| -> Result<PathBuf> {
+                let from = match &item.source {
+                    Source::Attachment { id, .. } => fetch(&api.context("No engine")?, id, &item.name)?,
+                    Source::File(path, _) => path.clone(),
+                };
+                let downloads = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads");
+                let to = free_name(&downloads, &plain_name(&item.name));
+                std::fs::copy(&from, &to)?;
+                Ok(to)
+            })();
+            app.update(move |s: &mut State, tx: &mut rune::Tx| {
+                match saved.and_then(|to| tx.reveal_path(&to).map_err(|e| anyhow::anyhow!("{e}"))) {
+                    Ok(()) => {}
+                    Err(e) => s.notice = Some(format!("Couldn't download {}. {e:#}", item.name)),
                 }
                 tx.instant()
             })
@@ -157,11 +284,24 @@ impl State {
     }
 }
 
+/// Only a name's last part, so that it can't lead elsewhere.
+fn plain_name(name: &str) -> String {
+    Path::new(name).file_name().map_or_else(|| "picture".into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// A name in `folder` that nothing has yet: the name itself, or with a number added, as Safari does.
+fn free_name(folder: &Path, name: &str) -> PathBuf {
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem.to_owned(), format!(".{extension}")),
+        _ => (name.to_owned(), String::new()),
+    };
+    (1..).map(|n| folder.join(if n == 1 { name.to_owned() } else { format!("{stem} {n}{extension}") })).find(|p| !p.exists()).unwrap_or_default()
+}
+
+/// The whole attachment, fetched once into a folder of its own.
 fn fetch(api: &Api, id: &str, name: &str) -> Result<PathBuf> {
     let folder = std::env::temp_dir().join("Mochis Attachments").join(id.replace(['/', '.'], "_"));
-    // Only its last part, so that a name can't lead elsewhere.
-    let name = std::path::Path::new(name).file_name().map_or_else(|| "attachment".into(), |n| n.to_string_lossy().into_owned());
-    let path = folder.join(name);
+    let path = folder.join(plain_name(name));
     if !path.is_file() {
         let bytes = api.file(&format!("/v1/attachments/{}", encode(id)))?;
         std::fs::create_dir_all(&folder)?;
@@ -174,6 +314,75 @@ fn fetch(api: &Api, id: &str, name: &str) -> Result<PathBuf> {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn pictures_fit_and_never_grow() {
+        assert_eq!(fit_in(100.0, 50.0, 800.0, 500.0), (100.0, 50.0));
+        assert_eq!(fit_in(4000.0, 3000.0, 800.0, 500.0), (666.6667, 500.0));
+        assert_eq!(fit_in(0.0, 0.0, 800.0, 500.0), (666.6667, 500.0));
+        // A sliver still has room to be seen.
+        assert_eq!(fit_in(8000.0, 10.0, 800.0, 500.0), (800.0, 24.0));
+    }
+
+    #[test]
+    fn tiles_are_as_tall_and_as_wide_as_their_shape() {
+        assert_eq!(tile_width(400.0, 300.0), 128.0);
+        assert_eq!(tile_width(3000.0, 300.0), WIDEST);
+        assert_eq!(tile_width(100.0, 1000.0), NARROWEST);
+        assert_eq!(tile_width(0.0, 0.0), 128.0);
+    }
+
+    #[test]
+    fn a_downloaded_picture_never_replaces_another() {
+        let folder = std::env::temp_dir().join(format!("mochis-names-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(free_name(&folder, "a.png"), folder.join("a.png"));
+        std::fs::write(folder.join("a.png"), "").unwrap();
+        std::fs::write(folder.join("a 2.png"), "").unwrap();
+        assert_eq!(free_name(&folder, "a.png"), folder.join("a 3.png"));
+        assert_eq!(free_name(&folder, ".hidden"), folder.join(".hidden"));
+        assert_eq!(plain_name("../../etc/a.png"), "a.png");
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn a_large_file_is_kept_small() {
+        let (w, h) = (1100, 700);
+        let (flat, ..) = half(&[10, 20, 30, 255, 30, 40, 50, 255, 10, 20, 30, 255, 30, 40, 50, 255], 2, 2);
+        assert_eq!(flat, [20, 30, 40, 255]);
+        let folder = std::env::temp_dir().join(format!("mochis-small-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // A picture the size of a photo, as a BMP, which needs no encoder to write.
+        let mut bmp = Vec::new();
+        let row = (w * 3 + 3) / 4 * 4;
+        let size = 54 + row * h;
+        bmp.extend(b"BM");
+        bmp.extend((size as u32).to_le_bytes());
+        bmp.extend([0; 4]);
+        bmp.extend(54u32.to_le_bytes());
+        bmp.extend(40u32.to_le_bytes());
+        bmp.extend((w as i32).to_le_bytes());
+        bmp.extend((h as i32).to_le_bytes());
+        bmp.extend(1u16.to_le_bytes());
+        bmp.extend(24u16.to_le_bytes());
+        bmp.extend([0; 24]);
+        bmp.resize(size, 128);
+        std::fs::write(folder.join("big.bmp"), bmp).unwrap();
+        let (pixels, [sw, sh]) = read_small(&folder.join("big.bmp")).unwrap();
+        assert_eq!(([sw, sh], pixels.size()), ([275, 175], (275, 175)));
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
+    fn only_the_newest_are_kept() {
+        let pictures = Pictures::default();
+        for n in 0..=KEPT {
+            pictures.put(&n.to_string(), Pixels::from_rgba(1, 1, vec![0; 4]))
+        }
+        let store = lock(&pictures.0);
+        assert_eq!((store.all.len(), store.order.len()), (KEPT, KEPT));
+        assert!(!store.all.contains_key("0") && store.all.contains_key(&KEPT.to_string()));
+    }
 
     /// An engine that signs in, and serves one picture as its preview and as itself.
     fn engine(picture: Vec<u8>) -> Api {
@@ -217,17 +426,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_are_kept() {
-        let pictures = Pictures::default();
-        for n in 0..=KEPT {
-            pictures.put(&n.to_string(), Pixels::from_rgba(1, 1, vec![0; 4]))
-        }
-        let store = lock(&pictures.0);
-        assert_eq!((store.all.len(), store.order.len()), (KEPT, KEPT));
-        assert!(!store.all.contains_key("0") && store.all.contains_key(&KEPT.to_string()));
-    }
-
-    #[test]
     fn a_picture_comes_from_the_engine() {
         let png = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/avatars/menubar.png")).unwrap();
         let api = engine(png.clone());
@@ -235,21 +433,10 @@ mod tests {
         assert_eq!((size, pixels.size()), ([44, 44], (44, 44)));
         // What isn't a picture is turned down, rather than drawn as nothing.
         assert!(read(b"not a picture".to_vec()).is_err());
-        // Opening it fetches the whole file, under its own name only.
+        // The whole file is fetched once, under its own name only.
         let path = fetch(&api, "a/b", "../../menubar.png").unwrap();
         assert_eq!((path.file_name().unwrap().to_str().unwrap(), std::fs::read(&path).unwrap()), ("menubar.png", png));
         assert!(path.starts_with(std::env::temp_dir().join("Mochis Attachments")));
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
-    }
-
-    #[test]
-    fn pictures_fit_and_never_grow() {
-        assert_eq!(fit(100.0, 50.0), (100.0, 50.0));
-        assert_eq!(fit(1120.0, 560.0), (280.0, 140.0));
-        assert_eq!(fit(500.0, 1000.0), (140.0, 280.0));
-        assert_eq!(fit(0.0, 0.0), (280.0, 210.0));
-        // A sliver still has room to be seen.
-        assert_eq!(fit(2800.0, 10.0), (280.0, 24.0));
-        assert_eq!(fit_in(4000.0, 3000.0, 800.0, 500.0), (666.6667, 500.0));
     }
 }
