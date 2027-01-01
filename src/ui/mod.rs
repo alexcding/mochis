@@ -159,6 +159,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         theme => theme == Theme::Dark,
     });
     s.faces.still.set(cx.is_reduced_motion());
+    // While the user controls the gateway's screen, the pointer stays in the window, until they stop or press
+    // Option twice, or go to another app.
+    let window = cx.window_size();
+    let control = s.look.as_ref().is_some_and(|l| l.control) && s.look_shown();
+    crate::mac::keep_pointer(control.then_some(([0.0, 0.0, window.0, window.1], window)));
     let mut layer = vec![];
     let ready = s.phase == Phase::Ready && (!s.bots.is_empty() || s.open.is_some());
     let main = match &s.open {

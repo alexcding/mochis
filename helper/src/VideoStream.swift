@@ -166,6 +166,8 @@ final class VideoStream: NSObject, SCStreamOutput, SCStreamDelegate {
         let set = { (key: CFString, value: CFTypeRef) in _ = VTSessionSetProperty(session, key: key, value: value) }
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)
+        // Each frame comes out before the next goes in, rather than the encoder holding some back.
+        set(kVTCompressionPropertyKey_MaxFrameDelayCount, 1 as CFNumber)
         set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue)
         set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel)
         set(kVTCompressionPropertyKey_ExpectedFrameRate, fps as CFNumber)

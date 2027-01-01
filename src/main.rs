@@ -244,6 +244,7 @@ fn app() -> App<State> {
                 s.start_backup(paths.backup());
                 s.user = user();
                 mac::install(app_for_bar, picked);
+                mac::watch_pointer();
                 update::start(s.app.clone());
                 hear_clicks(s.app.clone());
                 set_quick(s);
@@ -587,6 +588,43 @@ mod tests {
         window.key(rune::Key::Escape.into());
         window.frame(0.016);
         assert!(window.state.viewing.is_none());
+    }
+
+    #[test]
+    fn the_pointer_stays_in_the_window_while_in_control() {
+        let app = app();
+        let handle = app.handle();
+        let mut window = app.headless_runtime((1120.0, 900.0), Env { system_dark: false, scale: 2.0 });
+        window.update(move |s, _| {
+            preview::SCENES[0].1(s);
+            s.look = Some(crate::look::Look::open(crate::macs::Gateway::default(), handle, true))
+        });
+        // No gateway answers, and the next try is seconds away: meanwhile, a screen shows.
+        for _ in 0..200 {
+            window.frame(0.016);
+            if window.state.look.as_ref().is_some_and(|l| l.fault.is_some()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        window.update(|s, _| {
+            let look = s.look.as_mut().unwrap();
+            (look.video, look.fault) = (Some((1600.0, 1000.0)), None)
+        });
+        window.frame(0.016);
+        assert_eq!(mac::kept(), None, "only watching");
+        window.click("look-take");
+        window.frame(0.016);
+        assert_eq!(mac::kept(), Some(([0.0, 0.0, 1120.0, 900.0], (1120.0, 900.0))));
+        window.click("look-stop");
+        window.frame(0.016);
+        assert_eq!(mac::kept(), None, "the pointer goes anywhere again");
+        window.click("look-take");
+        window.frame(0.016);
+        // Closing the screen lets it go too.
+        window.update(|s, _| s.look = None);
+        window.frame(0.016);
+        assert_eq!(mac::kept(), None);
     }
 
     #[test]
@@ -1716,12 +1754,15 @@ mod tests {
             other.click("look-take");
             other.frame(0.016);
             assert!(other.state.look.as_ref().unwrap().control && other.presented("look-stop").is_some());
+            // The pointer stays in the window meanwhile.
+            assert_eq!(mac::kept(), Some(([0.0, 0.0, 1120.0, 900.0], (1120.0, 900.0))));
             // A menu's shortcut is the gateway's while in control, and opens nothing here.
             other.update(|s, _| assert!(s.screen_takes("cmd+n", true)));
             assert!(other.state.look.as_ref().is_some_and(|l| l.full) && other.state.creating.is_none());
             other.click("look-stop");
             other.frame(0.016);
             assert!(!other.state.look.as_ref().unwrap().control && other.presented("look-take").is_some());
+            assert_eq!(mac::kept(), None, "the pointer goes anywhere again");
         } else {
             assert!(other.presented("look-back").is_some());
         }

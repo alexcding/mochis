@@ -180,6 +180,79 @@ pub fn near_pointer(width: f64, height: f64) -> Option<(f64, f64)> {
     Some((left, top - above))
 }
 
+/// Where the pointer is kept while the user controls the gateway's screen: a part of the main window, from its
+/// top left, and the window's size, to know it by. None lets it go anywhere.
+/// The window is drawn on the main thread, where the pointer is watched.
+type Kept = Option<([f32; 4], (f32, f32))>;
+thread_local!(static KEEP: std::cell::Cell<Kept> = const { std::cell::Cell::new(None) });
+
+/// Keeps the pointer within this part of the main window, or lets it go. Said on every redraw, so cheap.
+pub fn keep_pointer(within: Kept) {
+    KEEP.set(within)
+}
+
+/// Where the pointer is kept now.
+pub fn kept() -> Kept {
+    KEEP.get()
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGWarpMouseCursorPosition(to: NSPoint) -> i32;
+    fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
+}
+
+/// Watches the pointer move, in this app and over others, to put it back where it is kept. Only the main
+/// thread can, once.
+pub fn watch_pointer() {
+    use block2::RcBlock;
+    use objc2_app_kit::NSEventMask;
+    if MainThreadMarker::new().is_none() || cfg!(test) {
+        return;
+    }
+    let moves = NSEventMask::MouseMoved | NSEventMask::LeftMouseDragged | NSEventMask::RightMouseDragged | NSEventMask::OtherMouseDragged;
+    let here = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        keep_in();
+        event.as_ptr()
+    });
+    let elsewhere = RcBlock::new(|_: std::ptr::NonNull<NSEvent>| keep_in());
+    // SAFETY: the block hands back the event it was given, as AppKit asks.
+    let watching = (unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(moves, &here) }, NSEvent::addGlobalMonitorForEventsMatchingMask_handler(moves, &elsewhere));
+    // They watch for as long as the app runs.
+    std::mem::forget(watching)
+}
+
+/// Puts the pointer back at the edge of where it is kept, if it left, while the main window is in front.
+fn keep_in() {
+    let Some((part, size)) = kept() else { return };
+    let Some(main) = MainThreadMarker::new() else { return };
+    let Some(window) = NSApplication::sharedApplication(main).keyWindow() else { return };
+    let Some(view) = window.contentView() else { return };
+    let frame = view.frame();
+    // Another of the app's windows, such as Point and Chat, is in front.
+    if (frame.size.width - size.0 as f64).abs() > 1.0 || (frame.size.height - size.1 as f64).abs() > 1.0 {
+        return;
+    }
+    let [x, y, w, h] = part.map(f64::from);
+    // The window counts up from its bottom.
+    let inside = NSRect::new(NSPoint::new(frame.origin.x + x, frame.origin.y + frame.size.height - y - h), NSSize::new(w, h));
+    let on_screen = window.convertRectToScreen(inside);
+    let at = NSEvent::mouseLocation();
+    let (left, bottom) = (on_screen.origin.x, on_screen.origin.y);
+    let kept = NSPoint::new(at.x.clamp(left, left + on_screen.size.width - 1.0), at.y.clamp(bottom + 1.0, bottom + on_screen.size.height));
+    if (kept.x, kept.y) == (at.x, at.y) {
+        return;
+    }
+    // Core Graphics counts down from the top of the first screen.
+    let Some(top) = NSScreen::screens(main).firstObject().map(|s| s.frame().size.height) else { return };
+    // SAFETY: plain C calls with plain values. The second lets the pointer move on at once, rather than after
+    // the quarter second a warp holds it for.
+    unsafe {
+        CGWarpMouseCursorPosition(NSPoint::new(kept.x, top - kept.y));
+        CGAssociateMouseAndMouseCursorPosition(1);
+    }
+}
+
 /// Whether what AppKit is handling now came from the keyboard, as a menu's shortcut does, rather than a click.
 pub fn from_keyboard() -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
