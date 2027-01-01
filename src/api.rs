@@ -177,8 +177,8 @@ impl Api {
                     .header("OpenBot-App-Version", &self.version)
                     .header("OpenBot-Capabilities", self.capabilities.join(","));
             }
-            // Only reads are sent twice, and they have no body.
-            let body = body.take().unwrap_or_default();
+            // Only reads are sent twice, and a group's messages are read with a POST, whose body goes again too.
+            let body = if reads { body.clone() } else { body.take() }.unwrap_or_default();
             if body.is_empty() && method != "POST" {
                 self.agent.run(request.body(())?)
             } else {
@@ -323,5 +323,46 @@ mod tests {
         // A change isn't made again, so it is told, in the same words.
         let change = api.send("POST", "/v1/bots", Some(serde_json::json!({"name": "Ada"}))).unwrap_err();
         assert!(!change.is::<super::Unreachable>() && format!("{change:#}").starts_with("The engine didn't answer"), "{change:#}");
+    }
+
+    #[test]
+    fn a_read_sent_again_says_what_it_did_the_first_time() {
+        // An engine that drops the first read of a group's messages, as a connection kept for it may have
+        // just closed, and answers the second with what it was asked.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut dropped = false;
+            for stream in listener.incoming() {
+                let mut to = stream.unwrap();
+                let mut from = BufReader::new(to.try_clone().unwrap());
+                let mut first = String::new();
+                from.read_line(&mut first).unwrap_or(0);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if from.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(size) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = size.trim().parse().unwrap()
+                    }
+                }
+                let mut asked = vec![0; length];
+                std::io::Read::read_exact(&mut from, &mut asked).ok();
+                let body = match first.split(' ').nth(1).unwrap_or_default() {
+                    "/v1/compatibility" => br#"{"appVersion": "1", "capabilities": []}"#.to_vec(),
+                    "/v1/auth/login" => br#"{"sessionToken": "t"}"#.to_vec(),
+                    "/v1/channels/read" if !std::mem::replace(&mut dropped, true) => continue,
+                    "/v1/channels/read" => serde_json::json!({"asked": String::from_utf8_lossy(&asked)}).to_string().into_bytes(),
+                    _ => continue,
+                };
+                write!(to, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                to.write_all(&body).unwrap()
+            }
+        });
+        let api = super::Api::connect(&url, "secret").unwrap();
+        let answer: serde_json::Value = api.post("/v1/channels/read", serde_json::json!({"channelId": "c"})).unwrap();
+        assert_eq!(answer["asked"], r#"{"channelId":"c"}"#);
     }
 }
