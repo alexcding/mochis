@@ -465,6 +465,18 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_opens_large_and_closes() {
+        let mut window = window("pictures", false);
+        window.click("picture-wide");
+        window.frame(0.016);
+        assert_eq!(window.state.viewing.as_ref().map(|v| v.name.as_str()), Some("view.jpg"));
+        assert!(window.find("picture-large").is_some() && window.find("picture-open").is_some());
+        window.key(rune::Key::Escape.into());
+        window.frame(0.016);
+        assert!(window.state.viewing.is_none() && window.find("picture-large").is_none());
+    }
+
+    #[test]
     fn picking_a_face_changes_the_form() {
         let mut window = window("new-bot", true);
         window.click("shape-goma");

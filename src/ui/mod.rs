@@ -188,6 +188,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     settings::view(s, &k, cx.window_size(), &mut layer);
     market::view(s, &k, cx.window_size(), &mut layer);
     sidebar::jump(s, &k, cx.window_size(), &mut layer);
+    chat::picture_view(s, &k, cx.window_size(), &mut layer);
     s.faces.open(s.open_bot().map(|b| b.id.as_str()));
     // The gateway's screen fills the window.
     if let Some(look) = s.look.as_ref().filter(|_| s.look_shown()) {

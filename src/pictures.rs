@@ -98,16 +98,49 @@ fn read(bytes: Vec<u8>) -> Result<(Pixels, [u32; 2])> {
 /// The largest a picture is drawn in the chat.
 pub const LARGEST: f32 = 280.0;
 
-/// The size to draw a picture at: as it is, or smaller to fit, never larger.
+/// The size to draw a picture at in the chat: as it is, or smaller to fit, never larger.
 pub fn fit(width: f32, height: f32) -> (f32, f32) {
+    fit_in(width, height, LARGEST, LARGEST)
+}
+
+/// The same, within any room.
+pub fn fit_in(width: f32, height: f32, room_w: f32, room_h: f32) -> (f32, f32) {
     if width <= 0.0 || height <= 0.0 {
-        return (LARGEST, LARGEST * 0.75);
+        return (room_w, room_w * 0.75);
     }
-    let scale = (LARGEST / width).min(LARGEST / height).min(1.0);
+    let scale = (room_w / width).min(room_h / height).min(1.0);
     ((width * scale).max(24.0), (height * scale).max(24.0))
 }
 
+/// Above this, a picture is shown large from its preview only. The whole file could take a lot of memory.
+const WHOLE: u64 = 20 << 20;
+
+/// The picture shown large over the chat, and the whole of it once it has come.
+pub struct Viewing {
+    pub id: String,
+    pub name: String,
+    pub whole: Option<(Pixels, [u32; 2])>,
+}
+
 impl State {
+    /// Shows a picture large, over the chat. It starts from the preview, and the whole file follows.
+    pub fn view_picture(&mut self, id: String, name: String, size: u64) {
+        self.viewing = Some(Viewing { id: id.clone(), name: name.clone(), whole: None });
+        let Some(link) = self.link.clone().filter(|_| size <= WHOLE) else { return };
+        std::thread::spawn(move || {
+            let whole = fetch(&link.api, &id, &name).and_then(|path| read(std::fs::read(path)?));
+            if let Err(e) = &whole {
+                eprintln!("The whole picture didn't come. {e:#}")
+            }
+            link.app.update(move |s: &mut State, tx: &mut rune::Tx| {
+                if let (Some(viewing), Ok(whole)) = (s.viewing.as_mut().filter(|v| v.id == id), whole) {
+                    viewing.whole = Some(whole)
+                }
+                tx.instant()
+            })
+        });
+    }
+
     /// Opens an attachment in its own app. It is fetched whole first, into a folder of its own.
     pub fn open_attachment(&mut self, id: String, name: String) {
         let Some(link) = self.link.clone() else { return };
@@ -217,5 +250,6 @@ mod tests {
         assert_eq!(fit(0.0, 0.0), (280.0, 210.0));
         // A sliver still has room to be seen.
         assert_eq!(fit(2800.0, 10.0), (280.0, 24.0));
+        assert_eq!(fit_in(4000.0, 3000.0, 800.0, 500.0), (666.6667, 500.0));
     }
 }

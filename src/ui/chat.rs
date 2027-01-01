@@ -5,7 +5,7 @@ use crate::forms::INTRODUCTION;
 use crate::state::{Chat, Offer, Panel, Reply, State, Typed};
 use crate::types::*;
 use rune::{Color, El, ScrollSpec, col, el, row};
-use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Markdown, MarkdownStyle, Menu, MenuItem, Placement, TextArea, TextInput, glyphs};
+use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Markdown, MarkdownStyle, Menu, MenuItem, Placement, TextArea, TextInput, glyphs};
 
 /// The widest the chat gets, and a bubble in it.
 const COLUMN: f32 = 800.0;
@@ -626,6 +626,42 @@ fn line(k: &Kit, key: String, words: &str) -> El {
     row().key(key).w_full().py(3.0).justify_center().child(words)
 }
 
+/// A picture shown large over the chat, fitting the window. Escape or a click beside it closes it.
+pub fn picture_view(s: &State, k: &Kit, window: (f32, f32), layer: &mut Vec<El>) {
+    let Some(viewing) = &s.viewing else { return };
+    let shown = viewing.whole.clone().or_else(|| s.pictures.get(s, &viewing.id));
+    let [w, h] = shown.as_ref().map_or([0, 0], |(_, size)| *size);
+    let (width, height) = crate::pictures::fit_in(w as f32, h as f32, (window.0 - 120.0).max(240.0), (window.1 - 180.0).max(180.0));
+    let picture = el().key("picture-large").size(width, height).clip_rounded(ROUND);
+    let picture = match shown {
+        Some((pixels, _)) => picture.child(el().size(width, height).pixels(&pixels)),
+        None => picture.fill(k.c.layer_02),
+    };
+    let (id, name) = (viewing.id.clone(), viewing.name.clone());
+    let open = row()
+        .key("picture-open")
+        .px(10.0)
+        .h(28.0)
+        .center_y()
+        .radius(8.0)
+        .hover_fill(k.c.hover)
+        .role("button")
+        .label("Open in Preview")
+        .focusable(true)
+        .on_press(move |s: &mut State| s.open_attachment(id.clone(), name.clone()))
+        .child(label("Open in Preview", k.ty.small_medium, k.c.text_accent));
+    let below = row().w_full().h(40.0).px(6.0).gap(8.0).center_y().child(label(&viewing.name, k.ty.small, k.c.text_muted).truncate().grow(1.0).min_w(0.0)).child(open);
+    Dialog::new("picture", &viewing.name)
+        .header(false)
+        .width(width + 16.0)
+        .fit()
+        .body_padded(false)
+        .open(true)
+        .on_close(|s: &mut State| s.viewing = None)
+        .child(col().w_full().px(8.0).pt(8.0).child(picture).child(below))
+        .build(k, layer)
+}
+
 /// A file that came with a message: its picture, if it is one, or else its name.
 fn attached(s: &State, k: &Kit, a: &crate::types::Attachment) -> El {
     if a.preview_kind != "image" {
@@ -637,7 +673,7 @@ fn attached(s: &State, k: &Kit, a: &crate::types::Attachment) -> El {
         None => (a.width as f32, a.height as f32),
     };
     let (width, height) = crate::pictures::fit(width, height);
-    let (id, name) = (a.id.clone(), a.name.clone());
+    let (id, name, size) = (a.id.clone(), a.name.clone(), a.size);
     let frame = el()
         .key(format!("picture-{}", a.id))
         .size(width, height)
@@ -647,7 +683,7 @@ fn attached(s: &State, k: &Kit, a: &crate::types::Attachment) -> El {
         .role("button")
         .label(&a.name)
         .focusable(true)
-        .on_press(move |s: &mut State| s.open_attachment(id.clone(), name.clone()));
+        .on_press(move |s: &mut State| s.view_picture(id.clone(), name.clone(), size));
     match image {
         Some((pixels, _)) => frame.child(el().size(width, height).pixels(&pixels)),
         None => frame.fill(k.c.layer_02),

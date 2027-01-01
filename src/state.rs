@@ -222,6 +222,8 @@ pub struct State {
     pub attachments: Vec<Attachment>,
     /// The pictures that came with messages, as they come.
     pub pictures: crate::pictures::Pictures,
+    /// The picture shown large, over the chat.
+    pub viewing: Option<crate::pictures::Viewing>,
     pub reply_to: Option<Reply>,
     /// Runs of messages between bots that are open, by their first message.
     pub expanded: HashSet<String>,
@@ -374,6 +376,7 @@ impl State {
             drafts: HashMap::new(),
             attachments: vec![],
             pictures: Default::default(),
+            viewing: None,
             reply_to: None,
             expanded: HashSet::new(),
             panel: Panel::Home,

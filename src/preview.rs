@@ -11,6 +11,10 @@ type Scene = (&'static str, fn(&mut State));
 pub const SCENES: &[Scene] = &[
     ("chat", chat),
     ("pictures", pictures),
+    ("picture-large", |s| {
+        pictures(s);
+        s.viewing = Some(crate::pictures::Viewing { id: "wide".into(), name: "view.jpg".into(), whole: None })
+    }),
     ("waiting", waiting),
     ("question", |s| {
         chat(s);
