@@ -651,18 +651,21 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
         .child(label(&item.name, k.ty.ui_medium, k.c.text_base).truncate().grow(1.0).min_w(0.0))
         .child(button("picture-download", &super::DOWNLOAD, "Download", |s, _| s.download_picture()))
         .child(button("picture-close", &glyphs::CLOSE, "Close", |s, _| s.viewing = None));
-    let strip = if count > 1 { 64.0 } else { 0.0 };
-    let (room_w, room_h) = ((window.0 - 160.0).max(200.0), (window.1 - 60.0 - 40.0 - strip - 96.0).max(160.0));
+    // It fills the window but for a thin edge, the bar at the top, and its name and the others under it.
+    let strip = if count > 1 { 68.0 } else { 0.0 };
+    let (room_w, room_h) = ((window.0 - 48.0).max(200.0), (window.1 - 60.0 - 24.0 - 38.0 - strip - 24.0).max(160.0));
     // It has the size of the whole picture from the start, so that it only gets sharper when that comes.
     let small = item.small(s);
     let [w, h] = item.size(viewing.whole.as_ref().or(small.as_ref()));
-    let shown = viewing.whole.clone().or(small);
     let (width, height) = fit_in(w as f32, h as f32, room_w, room_h);
     let picture = el().key("picture-large").size(width, height).radius(16.0);
-    let picture = match &shown {
-        Some((pixels, _)) => outline(picture.pixels_fit(pixels, rune::SurfaceFit::Fill), 16.0, 0.5, k.c.border_muted),
+    let picture = match &small {
+        Some((pixels, _)) => picture.pixels_fit(pixels, rune::SurfaceFit::Fill),
         None => picture.fill(k.c.layer_02),
     };
+    // The whole picture lies over the small one, which shows until it is drawn, so it never blinks.
+    let whole = viewing.whole.as_ref().map(|(pixels, _)| el().key("picture-whole").absolute(0.0, 0.0).w_full().h_full().radius(16.0).pixels_fit(pixels, rune::SurfaceFit::Fill));
+    let picture = outline(picture.children(whole), 16.0, 0.5, k.c.border_muted);
     let caption = if count > 1 { format!("{} · {} / {count}", item.name, at + 1) } else { item.name.clone() };
     let thumbs = viewing.items.iter().enumerate().map(|(i, other)| {
         let on = i == at;
@@ -679,6 +682,7 @@ pub fn pictures(s: &State, k: &Kit, window: (f32, f32)) -> El {
         .grow(1.0)
         .min_h(0.0)
         .center()
+        .py(24.0)
         .gap(20.0)
         .child(picture)
         .child(label(caption, k.ty.small, k.c.text_muted))
