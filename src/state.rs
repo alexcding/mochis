@@ -165,6 +165,8 @@ pub struct State {
     pub link: Option<Link>,
     /// Whether everything is read again as soon as the engine answers, after a read that didn't come.
     pub reading_again: bool,
+    /// How many times in a row everything was read again for a read that didn't come, and when it last was.
+    rereads: Rereads,
     pub log: PathBuf,
     /// The app's handle and a way to start the engine, set once the window is ready.
     pub launch: Option<fn(&mut State)>,
@@ -341,6 +343,7 @@ impl State {
             phase: Phase::Starting,
             link: None,
             reading_again: false,
+            rereads: Rereads::default(),
             log: PathBuf::new(),
             launch: None,
             app: None,
@@ -475,12 +478,13 @@ impl State {
         });
     }
 
+    /// Reads something that `refresh` reads too, so that one that didn't come is read again with everything.
     fn load<T: serde::de::DeserializeOwned + Send + 'static>(&self, path: String, done: impl FnOnce(&mut State, T) + Send + 'static) {
         self.ask(
             move |api| api.get::<T>(&path),
             move |s, answer, _| match answer {
                 Ok(value) => done(s, value),
-                Err(e) => s.fail(e),
+                Err(e) => s.missed(e),
             },
         );
     }
@@ -530,24 +534,34 @@ impl State {
         if error.is::<crate::keep::Missing>() {
             return;
         }
-        // A link that dropped comes back by itself, and everything is read again once it has. One that
-        // didn't drop, as when the engine was only slow, doesn't, so it is read again as soon as the engine
-        // answers.
-        if error.is::<crate::api::Unreachable>() {
-            eprintln!("{error:#}");
-            return self.read_again();
-        }
         self.notice = Some(format!("{error:#}"));
     }
 
-    /// Reads everything again once the engine answers, if the link doesn't first. Reads that fail together ask once.
-    fn read_again(&mut self) {
+    /// A read that `refresh` makes too didn't work. A link that dropped comes back by itself, and everything is
+    /// read again once it has. One that didn't drop, as when the engine was only slow, doesn't, so everything is
+    /// read again as soon as the engine answers. Only a read that keeps failing is told. Anything else that
+    /// wasn't read, as earlier messages, is told at once with `fail`, as nothing would read it again.
+    fn missed(&mut self, error: anyhow::Error) {
+        if error.is::<crate::api::Unreachable>() {
+            eprintln!("{error:#}");
+            return self.read_again(error);
+        }
+        self.fail(error)
+    }
+
+    /// Reads everything again once the engine answers, if the link doesn't first, waiting longer each time in a
+    /// row, and says why once it has tried a few times. Reads that fail together ask once.
+    fn read_again(&mut self, error: anyhow::Error) {
         let (Some(app), Some(api)) = (self.app.clone(), self.link.as_ref().map(|l| l.api.clone())) else { return };
-        if std::mem::replace(&mut self.reading_again, true) {
+        if self.reading_again {
             return;
         }
+        let Some(wait) = self.rereads.next(std::time::Instant::now()) else {
+            return self.fail(error);
+        };
+        self.reading_again = true;
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            std::thread::sleep(wait);
             let answers = api.get::<serde_json::Value>("/v1/me").is_ok();
             app.update(move |s: &mut State, tx: &mut rune::Tx| {
                 s.reading_again = false;
@@ -563,6 +577,7 @@ impl State {
     // Loading
 
     pub fn connected(&mut self, link: Link) {
+        self.rereads = Rereads::default();
         // What didn't come while it was away is asked for again.
         self.pictures.ask_again();
         self.lend(&link.api);
@@ -742,7 +757,7 @@ impl State {
                 s.fetching = false;
                 match answer {
                     Ok(page) => s.merge_page(page),
-                    Err(e) => s.fail(e),
+                    Err(e) => s.missed(e),
                 }
                 if s.open == Some(Chat::Bot(s.page.bot_id.clone()))
                     && let Some(wanted) = s.seek.take()
@@ -791,7 +806,15 @@ impl State {
     pub fn load_older(&mut self) {
         let Some(Chat::Bot(id)) = self.open.clone() else { return };
         let cursor = find::cursor(&self.page.page_info.older_cursor);
-        self.load(format!("/v1/agents/{}/conversation-page?limit=50&before={}", encode(&id), encode(&cursor)), State::add_older);
+        // Nothing reads these again, so one that didn't come is told.
+        let path = format!("/v1/agents/{}/conversation-page?limit=50&before={}", encode(&id), encode(&cursor));
+        self.ask(
+            move |api| api.get(&path),
+            |s, answer, _| match answer {
+                Ok(page) => s.add_older(page),
+                Err(e) => s.fail(e),
+            },
+        );
     }
 
     fn mark_read(&mut self) {
@@ -831,7 +854,7 @@ impl State {
                     }
                 }
                 Ok(_) => {}
-                Err(e) => s.fail(e),
+                Err(e) => s.missed(e),
             },
         );
     }
@@ -2024,8 +2047,45 @@ pub fn mime(name: &str) -> &'static str {
     }
 }
 
+/// How many times in a row everything was read again for a read that didn't come, and when it last was.
+#[derive(Default)]
+struct Rereads(u32, Option<std::time::Instant>);
+
+impl Rereads {
+    /// How many times in a row everything is read again before the read that keeps failing is told.
+    const MOST: u32 = 3;
+    /// Reads again this far apart are in a row.
+    const APART: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// How long to wait before reading everything again: 2 seconds, then 4, then 8. None once that was tried, and
+    /// the read should be told; after that, a read that fails starts over.
+    fn next(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
+        let count = match self.1 {
+            Some(at) if now.duration_since(at) < Self::APART => self.0 + 1,
+            _ => 1,
+        };
+        if count > Self::MOST {
+            *self = Self::default();
+            return None;
+        }
+        *self = Self(count, Some(now));
+        Some(std::time::Duration::from_secs(2 << (count - 1)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_read_that_keeps_failing_is_read_again_less_often_then_told() {
+        let (mut rereads, start) = (super::Rereads::default(), std::time::Instant::now());
+        let at = |seconds| start + std::time::Duration::from_secs(seconds);
+        let waits: Vec<_> = [0, 3, 8, 17].into_iter().map(|s| rereads.next(at(s)).map(|w| w.as_secs())).collect();
+        assert_eq!(waits, [Some(2), Some(4), Some(8), None]);
+        // Told once, a read that fails again starts over, and so does one long after the last.
+        assert_eq!(rereads.next(at(18)).map(|w| w.as_secs()), Some(2));
+        assert_eq!(rereads.next(at(200)).map(|w| w.as_secs()), Some(2));
+    }
+
     use super::*;
     use crate::preview;
 
