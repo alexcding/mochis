@@ -26,6 +26,7 @@ mod outbox;
 mod phone;
 mod pictures;
 mod prefs;
+mod relocate;
 #[cfg(any(test, feature = "previews"))]
 mod preview;
 mod rules;
@@ -50,6 +51,8 @@ fn main() {
     if args.get(1).is_some_and(|a| a == computer::FLAG) {
         return computer::serve(std::path::Path::new(args.get(2).map_or("".as_ref(), |a| a.as_os_str())));
     }
+    // Before anything opens the folder, it moves to its new name.
+    relocate::run();
     app().run()
 }
 

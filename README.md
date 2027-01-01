@@ -40,7 +40,7 @@ Needs macOS 26, Xcode's command-line tools, [rustup](https://rustup.rs), and `cl
 ./bundle.sh && open target/Mochis.app
 ```
 
-The first start downloads the engine by itself (305 MB, then 705 MB on disk) and makes a first bot, whose greeting uses a little of your plan. The app checks its hash and OpenBot's signature, and gives it a mochi for its icon. Everything is kept in `~/Library/Application Support/Bots`, from before the app had its name; the window's own choices are in `window.json` there.
+The first start downloads the engine by itself (305 MB, then 705 MB on disk) and makes a first bot, whose greeting uses a little of your plan. The app checks its hash and OpenBot's signature, and gives it a mochi for its icon. Everything is kept in `~/Library/Application Support/Mochis`, and the window's own choices are in `window.json` there. Older versions kept it in `Bots`: the first start moves it, along with the paths that point into it, including the bots' Claude sessions, unless another copy of Mochis is open.
 
 ## Models
 
@@ -89,7 +89,7 @@ Turn on Settings, Phone and scan the code. Your phone's browser then opens a pag
 - The copies stay in the phone's browser, unencrypted, until you remove the phone here and it next connects.
 - The Mac has to be awake, with Mochis open. While it is away, a page that is already open still shows its copies, but nothing can be sent and the page can't be loaded again. It can't notify you.
 
-The keys are in `~/Library/Application Support/Bots/phones.json`, which only you can read.
+The keys are in `~/Library/Application Support/Mochis/phones.json`, which only you can read.
 
 ## Several Macs
 
@@ -118,11 +118,11 @@ What each Mac stores, and where:
 
 | | Gateway | Other Macs |
 |---|---|---|
-| Database, bots and their tools | `~/Library/Application Support/Bots` | Never copied |
+| Database, bots and their tools | `~/Library/Application Support/Mochis` | Never copied |
 | Copy of the chats, and messages that wait | None | `~/Library/Application Support/Mochis Remote` |
-| The bots' folders | In `Bots/agents` | `~/Mochis` |
+| The bots' folders | In `Mochis/agents` | `~/Mochis` |
 
-A Mac that had bots of its own before it connected keeps those in its own `Bots` folder, unused until you disconnect. The keys are in `Bots/macs.json` on every Mac. Only your user can read the keys and the copies of chats, but they aren't encrypted there.
+A Mac that had bots of its own before it connected keeps those in its own `Mochis` folder, unused until you disconnect. The keys are in `Mochis/macs.json` on every Mac. Only your user can read the keys and the copies of chats, but they aren't encrypted there.
 
 ## Backup
 
@@ -134,7 +134,7 @@ Turn on Settings, Backup on the Mac that runs your bots. It then saves a copy to
 - Every copy is a full one. The newest three are kept, and the last one of each of the past seven days with a backup.
 - Restoring adds bots next to the ones that are there. It never replaces any.
 
-The code is in `~/Library/Application Support/Bots/backup.json`, which only you can read.
+The code is in `~/Library/Application Support/Mochis/backup.json`, which only you can read.
 
 ## Develop
 

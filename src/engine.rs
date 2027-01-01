@@ -51,7 +51,7 @@ impl Paths {
     pub fn new() -> Self {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
         Self {
-            root: std::env::var_os("MOCHIS_DATA").map_or_else(|| home.join("Library/Application Support/Bots"), PathBuf::from),
+            root: std::env::var_os("MOCHIS_DATA").map_or_else(|| crate::relocate::root(&home), PathBuf::from),
             engine: std::env::var_os("MOCHIS_ENGINE").map(PathBuf::from),
         }
     }
